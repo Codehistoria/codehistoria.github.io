@@ -49,3 +49,24 @@ To add a tool:
 Everything on the page (badges, skills, positions, connections, paths, CV lines, prompts, themes and Bristol Skills Profile tags) comes from `tools/age-of-data-skills/trees.json`. Edit it with the separate editor file (kept off this site on purpose, so students can't see it), which publishes through the GitHub API with a fine-grained token, or edit the JSON directly.
 
 `/tools/age-of-data-skills/journey/` redirects to the main page.
+
+### Team Based Learning sessions
+
+`tools/tbl/` runs a live Team Based Learning session. It is not listed on the Tools page, because it is for people you invite, and unlike the other tools it stores what people enter.
+
+| Page | Who uses it |
+|---|---|
+| `/tools/tbl/` | Participants, who join with a code or by scanning the room screen |
+| `/tools/tbl/host.html` | You: write and edit questions, form teams, move the session on |
+| `/tools/tbl/screen.html` | The projector |
+
+GitHub Pages can't store answers or keep phones in step, so the pages use a small [Supabase](https://supabase.com) database. To connect it, once:
+
+1. Create a free Supabase project. Choose the region nearest you.
+2. Open `tools/tbl/setup.sql`, copy it into Supabase's SQL Editor, change the passphrase on the last line there, and press Run. Don't save your passphrase in this repo, because the repo is public.
+3. In Supabase, press Connect and copy the project URL and the publishable key into `tools/tbl/config.js`. Both are safe to publish. Never put the secret key there.
+4. Publish the site, then open `/tools/tbl/host.html` and enter your passphrase.
+
+Questions are edited on the facilitator's page and kept in the database, not in this repo, so nobody can look up the answers. Don't commit activity files here for the same reason.
+
+Free Supabase projects pause after about a week without use. Open the Supabase dashboard a day or two before a session, and resume the project if it has paused. Sessions, with everything people entered, are deleted 30 days after they started, the next time you start a session. You can delete them sooner from the facilitator's page.

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Run a Team Based Learning session · James Freeman</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Display&family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&family=Libre+Franklin:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar-top"><div><a class="where" id="where" href="#">Team Based Learning</a><span class="who" id="who"></span><span data-clock hidden></span><span class="row" id="tools"></span></div></header>
+<main id="app"></main>
+<script src="config.js"></script>
+<script src="template.js"></script>
+<script src="common.js"></script>
+<script>
+/* The facilitator's page: activities, the question editor, and running a session. */
+(() => {
+  const { $, esc, letter, plural } = TBL, app = $('#app'), tools = $('#tools');
+  let pass = null, P = null, S = null, live = null, A = null, dirty = false;
+  if (!TBL.ready) { app.innerHTML = TBL.setupNote; return; }
+  const host = (action, args = {}) => TBL.rpc('tbl_host', { p_pass: pass, p_action: action, p_args: args });
+  const say = e => TBL.toast(e.message || e);
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const ses = { get() { try { return sessionStorage.getItem('tbl.pass'); } catch { return null; } }, set(v) { try { v ? sessionStorage.setItem('tbl.pass', v) : sessionStorage.removeItem('tbl.pass'); } catch { /* private window */ } } };
+
+  if (TBL.demo) TBL.rpc('demo', {}).then(d => { pass = d.pass; run(d.session); });
+  else { pass = ses.get(); pass ? home() : login(); }
+
+  function reset(title) { if (P) P.stop(); P = null; S = live = A = null; dirty = false; TBL.clock({}); app.innerHTML = ''; tools.innerHTML = ''; $('#who').textContent = ''; $('#where').textContent = title || 'Team Based Learning'; scrollTo(0, 0); }
+  function ask(title, body, yes) {
+    return new Promise(ok => {
+      const d = document.createElement('dialog');
+      d.innerHTML = `<h2>${esc(title)}</h2><p>${esc(body)}</p><div class="row"><button class="btn btn-solid" value="y">${esc(yes)}</button><button class="btn" value="">Cancel</button></div>`;
+      document.body.append(d); d.showModal(); d.onclick = e => { if (e.target.tagName === 'BUTTON') d.close(e.target.value); };
+      d.onclose = () => { ok(d.returnValue === 'y'); d.remove(); };
+    });
+  }
+
+  /* ---- Sign in and home ---- */
+  function login(msg) {
+    reset();
+    app.innerHTML = `<form class="narrow" id="login"><h1>Run a session</h1><p>Enter the facilitator passphrase you set in the database.</p>${msg ? `<div class="note" role="alert"><p>${esc(msg)}</p></div>` : ''}<label for="pw">Passphrase</label><input type="password" id="pw" autocomplete="current-password" required><p style="margin-top:1rem"><button class="btn btn-solid">Continue</button></p></form>`;
+    $('#login').onsubmit = e => { e.preventDefault(); pass = $('#pw').value; home(); };
+  }
+  async function home() {
+    let L; try { L = await host('list'); } catch (e) { return e.offline ? say(e) : (ses.set(null), login(e.message)); }
+    if (!TBL.demo) ses.set(pass);
+    reset();
+    const when = d => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    app.innerHTML = `<div class="wide"><h1>Your activities</h1><p>An activity is a set of quiz questions and team tasks. You can run it as many times as you like.</p>
+      ${L.activities.map(a => `<section class="panel"><h2>${esc(a.title)}</h2><p class="muted">${plural(a.questions, 'question')}, ${plural(a.tasks, 'task')}. Last changed ${when(a.updated)}.</p><div class="row"><button class="btn btn-solid" data-do="start" data-id="${a.id}">Start a session</button><button class="btn" data-do="edit" data-id="${a.id}">Edit questions</button><button class="btn" data-do="dup" data-id="${a.id}">Duplicate</button><button class="btn btn-danger" data-do="del" data-id="${a.id}">Delete</button></div></section>`).join('') || '<div class="note"><p>You have no activities yet. Create one, or open an activity file.</p></div>'}
+      <div class="row"><button class="btn" data-do="new">New activity</button><button class="btn" data-do="open">Open an activity file</button><input type="file" id="file" accept=".json,application/json" hidden></div>
+      ${L.sessions.length ? `<h2 style="margin-top:2.5rem">Sessions</h2><p class="muted">Sessions and everything people wrote are deleted 30 days after they start, the next time you start a session. You can delete them sooner.</p><div class="scroll"><table><tr><th>Code</th><th>Activity</th><th>Started</th><th>People</th><th></th></tr>${L.sessions.map(x => `<tr><td><strong>${x.code}</strong></td><td>${esc(x.title)}</td><td>${when(x.created)}</td><td>${x.people}</td><td><span class="row"><button class="btn btn-sm" data-do="resume" data-id="${x.id}">Open</button><button class="btn btn-sm btn-danger" data-do="delses" data-id="${x.id}">Delete</button></span></td></tr>`).join('')}</table></div>` : ''}</div>`;
+    $('#file').onchange = async e => { try { importText(await e.target.files[0].text()); } catch (x) { say(x); } };
+  }
+  function importText(t) {
+    let c; try { c = JSON.parse(t); } catch { throw new Error('That file is not an activity file.'); }
+    if (!c || !Array.isArray(c.questions) || !Array.isArray(c.tasks)) throw new Error('That file has no questions in it.');
+    delete c.id; edit(c); dirty = true;
+  }
+
+  /* ---- Editor ---- */
+  const PHASES = [['lobby', 'Joining'], ['quiz', 'Individual quiz'], ['team', 'Team quiz'], ['appeals', 'Appeals'], ['clarify', 'Clarification'], ['match', 'Step back'], ['task', 'Each task'], ['reveal', 'Each reveal'], ['peer', 'Peer feedback'], ['debrief', 'Debrief'], ['plan', 'Plan your own'], ['card', 'Each “What just happened?” card']];
+  function edit(c) {
+    reset('Edit activity');
+    const T = clone(TBL_TEMPLATE);
+    A = { ...T, ...c, minutes: { ...T.minutes, ...c.minutes }, cards: { ...T.cards, ...c.cards } };
+    drawEditor();
+  }
+  const total = () => { const m = A.minutes, n = A.tasks.length, cards = 6 + (n ? 1 : 0); return PHASES.reduce((t, [k]) => t + (+m[k] || 0) * (k === 'task' || k === 'reveal' ? n : k === 'card' ? cards : k === 'match' && !A.match.length ? 0 : 1), 0); };
+  const field = (path, label, val, big, id = 'f_' + path.replace(/\W/g, '_')) => `<label for="${id}">${label}</label>${big ? `<textarea id="${id}" data-p="${path}">${esc(val)}</textarea>` : `<input type="text" id="${id}" data-p="${path}" value="${esc(val)}">`}`;
+  function item(list, q, i, kind) {
+    const p = `${list}.${i}`, quiz = list === 'questions';
+    return `<section class="edit-q"><header><h3>${kind} ${i + 1}</h3><button class="x" data-do="up" data-l="${list}" data-i="${i}" aria-label="Move ${kind.toLowerCase()} ${i + 1} up"${i ? '' : ' disabled'}>↑</button><button class="x" data-do="down" data-l="${list}" data-i="${i}" aria-label="Move ${kind.toLowerCase()} ${i + 1} down"${i < A[list].length - 1 ? '' : ' disabled'}>↓</button><button class="x" data-do="rm" data-l="${list}" data-i="${i}" aria-label="Delete ${kind.toLowerCase()} ${i + 1}">×</button></header>
+      ${field(p + '.text', quiz ? 'Question' : list === 'tasks' ? 'Problem and question' : 'Question', q.text, true)}
+      <p class="label">${quiz ? 'Options. Select the correct one.' : list === 'tasks' ? 'Options. Each should be defensible.' : 'Options, from least to most'}</p>
+      ${q.options.map((o, j) => `<div class="opt">${quiz ? `<input type="radio" name="r_${i}" data-ok="${i}" value="${j}" aria-label="Option ${letter(j)} is correct"${q.correct === j ? ' checked' : ''}>` : `<span class="let">${letter(j)}</span>`}<input type="text" id="o_${list}_${i}_${j}" data-p="${p}.options.${j}" value="${esc(o)}" aria-label="Option ${letter(j)}" placeholder="Option ${letter(j)}"><button class="x" data-do="rmopt" data-l="${list}" data-i="${i}" data-j="${j}" aria-label="Delete option ${letter(j)}"${q.options.length > 2 ? '' : ' disabled'}>×</button></div>`).join('')}
+      ${q.options.length < 6 ? `<button class="btn btn-sm" data-do="addopt" data-l="${list}" data-i="${i}">Add option</button>` : ''}
+      ${quiz ? field(p + '.explain', 'Explanation, shown after the team quiz', q.explain, true) : ''}</section>`;
+  }
+  function drawEditor() {
+    const cardName = { quiz: 'After the individual quiz', team: 'After the team quiz', appeals: 'After appeals', clarify: 'After the clarification', task: 'After the tasks', peer: 'After peer feedback', debrief: 'After the debrief' };
+    TBL.draw(app, `<div class="narrow" style="max-width:50rem"><h1>Edit activity</h1><p>Changes affect sessions you start after saving. A session that is already running keeps its own copy.</p>
+      ${field('title', 'Title, shown to everyone', A.title)}${field('notes', 'Notes for you, shown only on your page during the session', A.notes, true)}
+      <h2 style="margin-top:2.2rem">Quiz questions</h2><p class="muted">Used for both the individual and the team quiz.</p>${A.questions.map((q, i) => item('questions', q, i, 'Question')).join('')}<button class="btn" data-do="add" data-l="questions">Add question</button>
+      <h2 style="margin-top:2.2rem">Team tasks</h2><p class="muted">Use problems where good teams could disagree.</p>${A.tasks.map((q, i) => item('tasks', q, i, 'Task')).join('')}<button class="btn" data-do="add" data-l="tasks">Add task</button>
+      <details id="d_time" style="margin-top:2rem"><summary>Timings: ${total()} minutes in total</summary><p class="muted">Use 0 for no timer. When time runs out nothing closes until you move on.</p><div class="two">${PHASES.map(([k, l]) => `<div><label for="t_${k}">${l}</label><input type="number" id="t_${k}" min="0" max="180" step="1" data-min="${k}" value="${+A.minutes[k] || 0}"></div>`).join('')}</div></details>
+      <details id="d_bg"><summary>Joining questions, used to mix teams</summary>${A.background.map((q, i) => item('background', q, i, 'Joining question')).join('')}${A.background.length < 3 ? '<button class="btn" data-do="add" data-l="background">Add joining question</button>' : ''}</details>
+      <details id="d_cards"><summary>“What just happened?” cards</summary>${Object.keys(cardName).map(k => `<section class="edit-q"><h3>${cardName[k]}</h3>${field(`cards.${k}.title`, 'Heading', A.cards[k].title)}${field(`cards.${k}.body`, 'Text', A.cards[k].body, true)}${field(`cards.${k}.why`, 'Why it works', A.cards[k].why, true)}</section>`).join('')}</details>
+      <details id="d_match"><summary>Step back: match the technique</summary>${A.match.map((m, i) => `<section class="edit-q"><header><h3>Pair ${i + 1}</h3><button class="x" data-do="rm" data-l="match" data-i="${i}" aria-label="Delete pair ${i + 1}">×</button></header>${field(`match.${i}.did`, 'What they did', m.did)}${field(`match.${i}.term`, 'Its name', m.term)}</section>`).join('')}<button class="btn" data-do="add" data-l="match">Add pair</button></details>
+      <details id="d_file"><summary>Back up or share this activity</summary><p>The file holds the correct answers, so don’t put it on your public website.</p><div class="row">${TBL.demo ? '' : '<button class="btn" data-do="download">Save as a file</button>'}<button class="btn" data-do="copyfile">Copy as text</button></div></details>
+      <div class="savebar"><button class="btn btn-solid" data-do="save">Save</button><button class="btn" data-do="home">Back to activities</button></div></div>`);
+  }
+  const at = p => { const k = p.split('.'), l = k.pop(); return [k.reduce((o, x) => o[x], A), l]; };
+  app.addEventListener('input', e => {
+    if (!A) return; const t = e.target;
+    if (t.dataset.p) { const [o, k] = at(t.dataset.p); o[k] = t.value; dirty = true; }
+    if (t.dataset.ok) { A.questions[+t.dataset.ok].correct = +t.value; dirty = true; }
+    if (t.dataset.min) { A.minutes[t.dataset.min] = Math.max(0, +t.value || 0); dirty = true; $('#d_time summary').textContent = `Timings: ${total()} minutes in total`; }
+  });
+  /* Structure changed: draw from the data, not from what the old boxes held. */
+  function restructure() { dirty = true; app.querySelectorAll('[data-dirty]').forEach(i => delete i.dataset.dirty); const y = scrollY; drawEditor(); scrollTo(0, y); }
+  function problems() {
+    const out = [];
+    A.questions.forEach((q, i) => { if (!q.text.trim() || q.options.some(o => !o.trim())) out.push(`question ${i + 1}`); });
+    A.tasks.forEach((q, i) => { if (!q.text.trim() || q.options.some(o => !o.trim())) out.push(`task ${i + 1}`); });
+    return out;
+  }
+  addEventListener('beforeunload', e => { if (dirty && !TBL.demo) e.preventDefault(); });
+
+  /* ---- Running a session ---- */
+  function run(id) { reset(); live = id; P = TBL.poll(() => host('state', { session: id }), show, e => { say(e); home(); }); }
+  const doing = async (a, args) => { try { await host(a, { session: live, ...args }); await P.now(); return true; } catch (e) { say(e); return false; } };
+
+  const teamSel = (p, n) => `<select id="mv_${p.id}" data-move="${p.id}" aria-label="Team for ${esc(p.name)}">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${p.team === i + 1 ? ' selected' : ''}>Team ${i + 1}</option>`).join('')}</select>`;
+  function roster(s, extra) {
+    const li = p => `<li><span>${esc(p.name)}${p.speaker ? ' <span class="muted">(answering)</span>' : ''}${extra ? ` <span class="muted">${extra(p)}</span>` : ''}</span>${s.teams ? teamSel(p, s.teams) : ''}<button class="x" data-do="kick" data-id="${p.id}" data-name="${esc(p.name)}" aria-label="Remove ${esc(p.name)}">×</button></li>`;
+    if (!s.teams) return `<div class="team-box"><ul>${s.roster.map(li).join('') || '<li>Nobody yet</li>'}</ul></div>`;
+    return `<div class="grid-teams">${Array.from({ length: s.teams }, (_, i) => { const m = s.roster.filter(p => p.team === i + 1); return `<section class="team-box"><h3>Team ${i + 1} <span class="muted">${m.length}</span></h3><ul>${m.map(li).join('')}</ul></section>`; }).join('')}</div>`;
+  }
+  const trouble = s => `<div class="scroll"><table><tr><th>Question</th><th>People right</th><th>Teams right first time</th></tr>${TBL.hardest(s.trouble).map(t => `<tr><td>${t.q + 1}. ${esc(s.allQuestions[t.q].text)}<br><span class="muted">${esc(s.allQuestions[t.q].options[s.allQuestions[t.q].correct])}</span></td><td class="n">${t.people ? `${t.peopleRight} of ${t.people}` : '–'}</td><td class="n">${t.teams ? `${t.teamsRight} of ${t.teams}` : '–'}</td></tr>`).join('')}</table></div>`;
+  const V = {
+    lobby: s => { const n = s.teams || Math.max(1, Math.round(s.people / 6)); return `<h1>${plural(s.people, 'person', 'people')} joined</h1><p>Code <strong>${s.code}</strong>. Open the room screen on the projector so people can scan it.</p>
+      <div class="panel"><div class="row"><label for="nTeams" style="margin:0">Number of teams</label><input type="number" id="nTeams" min="1" value="${n}" style="width:5.5rem"><button class="btn${s.teams ? '' : ' btn-solid'}" data-do="teams">${s.teams ? 'Mix again' : 'Form teams'}</button></div><p class="muted" style="margin-top:.7rem">Five to seven people is a good size. Teams are balanced using the joining questions, and you can move anyone.</p></div>${roster(s)}`; },
+    quiz: s => `<h1>${s.done} of ${s.people} handed in</h1><p>Keep the room quiet. Move on when nearly everyone has finished.</p>${roster(s, p => p.quizDone ? 'done' : `${p.answered} of ${s.questions.length}`)}`,
+    team: s => `<h1>Teams are scratching</h1><p>Walk round and listen. Encourage teams to hear every view before they commit.</p>${s.progress.map((n, i) => `<div class="bar-row"><span>Team ${i + 1}</span><div class="bar"><i class="team" style="width:${100 * n / s.questions.length}%"></i></div><b>${n}/${s.questions.length}</b></div>`).join('')}<h2 style="margin-top:2rem">How it is going</h2>${trouble(s)}<h2 style="margin-top:2rem">Teams</h2>${roster(s)}`,
+    appeals: s => `<h1>${s.allAppeals.length ? plural(s.allAppeals.length, 'appeal') : 'No appeals yet'}</h1><p>Accept an appeal if the argument and evidence hold up. That team then gets full points for the question.</p>${appeals(s)}`,
+    clarify: s => `<h1>Talk about the top of this list</h1><p>Hardest first. The room screen shows the top three with your explanations.</p>${trouble(s)}${s.allAppeals.some(a => a.status === 'pending') ? `<h2 style="margin-top:2rem">Appeals still waiting</h2>${appeals(s)}` : ''}`,
+    match: () => '<h1>Name what just happened</h1><p>People match each thing they did to its name on their own device. Then ask what they noticed.</p>',
+    task: s => `<h1>${s.voted} of ${plural(s.teams, 'team')} ready</h1><p class="card-body">${esc(s.task.text)}</p><p>Only you can see these before the reveal.</p>${TBL.votesHtml(s.task, s.liveVotes)}`,
+    reveal: s => `<h1>Ask teams to defend their choices</h1><p>Start with the least popular choice. Ask what would change their mind.</p>${TBL.votesHtml(s.task, s.votes)}`,
+    peer: s => `<h1>Peer feedback</h1><p>You can see who has written, but not what they wrote.</p>${roster(s, p => `${p.feedback} of ${s.roster.filter(x => x.team === p.team).length - 1} sent`)}`,
+    debrief: s => `<h1>Compare people with their team</h1><p>First choices only, out of ${s.max}.</p>${TBL.resultsHtml(s.results, s.max)}`,
+    plan: () => '<h1>People are drafting their own task</h1><p>Drafts stay on their own devices. Ask for one or two volunteers to read theirs out.</p>',
+    end: s => `<h1>Session finished</h1><p>People can still read their results and feedback until you delete the session.</p>${TBL.resultsHtml(s.results, s.max)}${trouble(s)}`,
+    card: s => TBL.cardHtml(s.card)
+  };
+  const appeals = s => s.allAppeals.map(a => { const q = s.allQuestions[a.q]; return `<section class="panel"><h3>Team ${a.team}, question ${a.q + 1}</h3><p>${esc(q.text)} <span class="muted">Your answer: ${esc(q.options[q.correct])}</span></p><p><strong>Argument:</strong> ${esc(a.argument)}</p><p><strong>Evidence:</strong> ${esc(a.evidence)}</p><div class="row"><button class="btn btn-sm${a.status === 'accepted' ? ' btn-solid' : ''}" data-do="decide" data-t="${a.team}" data-q="${a.q}" data-s="accepted">${a.status === 'accepted' ? 'Accepted' : 'Accept'}</button><button class="btn btn-sm${a.status === 'declined' ? ' btn-solid' : ''}" data-do="decide" data-t="${a.team}" data-q="${a.q}" data-s="declined">${a.status === 'declined' ? 'Declined' : 'Decline'}</button></div></section>`; }).join('');
+
+  function show(s) {
+    S = s; const nt = s.plan.filter(x => x.k === 'task').length, next = s.plan[s.step + 1];
+    $('#where').textContent = TBL.stepName(s, nt); $('#who').textContent = `${s.code} · ${plural(s.people, 'person', 'people')}`;
+    TBL.draw(tools, `${s.endsAt ? '<button class="btn btn-sm btn-ghost" data-do="extend">Add 1 minute</button>' : ''}${TBL.demo ? '' : `<a class="btn btn-sm btn-ghost" href="screen.html#${s.code}" target="_blank" rel="noopener">Room screen</a>`}<button class="btn btn-sm btn-ghost" data-do="back"${s.step ? '' : ' disabled'}>Back</button>${next ? `<button class="btn btn-sm btn-light" data-do="next">Next: ${esc(TBL.stepName(next, nt))}</button>` : '<button class="btn btn-sm btn-light" data-do="home">Close</button>'}`);
+    TBL.draw(app, `<div class="wide host"><ol class="steps">${s.plan.map((x, i) => `<li class="${x.k === 'card' ? 'sub' : ''}${i === s.step ? ' now' : ''}"${i === s.step ? ' aria-current="step"' : ''}>${esc(TBL.stepName(x, nt))}</li>`).join('')}</ol><div>${(V[s.k] || (() => ''))(s)}${s.notes ? `<details id="notes" style="margin-top:2rem"><summary>Your notes</summary><p style="white-space:pre-wrap">${esc(s.notes)}</p></details>` : ''}${s.k === 'end' ? '' : '<p style="margin-top:2.5rem"><button class="btn btn-sm" data-do="home">Leave this page</button> <span class="muted">The session keeps running and you can reopen it.</span></p>'}</div></div>`);
+  }
+  const go = async (to) => { const from = S.step; if (await doing('go', { step: to, from })) scrollTo(0, 0); };
+
+  /* ---- Buttons ---- */
+  const LISTS = { questions: () => ({ text: '', options: ['', '', '', ''], correct: 0, explain: '' }), tasks: () => ({ text: '', options: ['', '', '', ''] }), background: () => ({ text: '', options: ['', '', ''] }), match: () => ({ did: '', term: '' }) };
+  const D = {
+    home: async () => { if (dirty && !await ask('Leave without saving?', 'Your changes to this activity will be lost.', 'Leave')) return; home(); },
+    new: () => edit(TBL_TEMPLATE), open: () => $('#file').click(),
+    edit: async b => edit(await host('load', { id: b.dataset.id })),
+    dup: async b => { const c = await host('load', { id: b.dataset.id }); delete c.id; c.title += ' (copy)'; await host('save', { content: c }); home(); },
+    del: async b => { if (await ask('Delete this activity?', 'Its questions will be gone for good. Sessions already started are not affected.', 'Delete')) { await host('delete_activity', { id: b.dataset.id }); home(); } },
+    delses: async b => { if (await ask('Delete this session?', 'Everyone’s answers and feedback will be gone for good.', 'Delete')) { await host('delete_session', { session: b.dataset.id }); home(); } },
+    start: async b => { const r = await host('start', { id: b.dataset.id }); if (TBL.demo) TBL.rpc('demo_session', r); run(r.id); },
+    resume: b => run(b.dataset.id),
+    save: async () => {
+      if (!A.title.trim()) return say('Give the activity a title.');
+      const id = A.id, c = clone(A); delete c.id;
+      const r = await host('save', { id, content: c }); A.id = r.id; dirty = false;
+      const p = problems(); TBL.toast(p.length ? `Saved. Still unfinished: ${p.join(', ')}.` : 'Saved');
+    },
+    copyfile: () => { const c = clone(A); delete c.id; TBL.copy(JSON.stringify(c, null, 2)); },
+    download: () => { const c = clone(A); delete c.id; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], { type: 'application/json' })); a.download = (A.title.replace(/[^\w]+/g, '-').toLowerCase() || 'activity') + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); },
+    add: b => { A[b.dataset.l].push(LISTS[b.dataset.l]()); restructure(); },
+    rm: async b => { const l = A[b.dataset.l], i = +b.dataset.i, q = l[i]; if ((q.text || q.did) && !await ask('Delete this?', q.text || q.did, 'Delete')) return; l.splice(i, 1); restructure(); },
+    up: b => { const l = A[b.dataset.l], i = +b.dataset.i; [l[i - 1], l[i]] = [l[i], l[i - 1]]; restructure(); },
+    down: b => { const l = A[b.dataset.l], i = +b.dataset.i; [l[i + 1], l[i]] = [l[i], l[i + 1]]; restructure(); },
+    addopt: b => { A[b.dataset.l][+b.dataset.i].options.push(''); restructure(); },
+    rmopt: b => { const q = A[b.dataset.l][+b.dataset.i], j = +b.dataset.j; q.options.splice(j, 1); if (q.correct > j || q.correct >= q.options.length) q.correct = Math.max(0, q.correct - 1); restructure(); },
+    next: () => { if (S.k === 'lobby' && !S.teams && S.people) TBL.toast('Teams formed automatically'); return go(S.step + 1); }, back: () => go(S.step - 1), extend: () => doing('extend'),
+    teams: async () => { const el = $('#nTeams'), n = +el.value; if (S.teams && !await ask('Mix the teams again?', 'Everyone may move to a different team.', 'Mix again')) return; delete el.dataset.dirty; doing('teams', { n }); },
+    kick: async b => { if (await ask(`Remove ${b.dataset.name}?`, 'Their answers will be deleted. They can join again with the code.', 'Remove')) doing('remove', { person: b.dataset.id }); },
+    decide: b => doing('decide', { team: +b.dataset.t, q: +b.dataset.q, status: b.dataset.s })
+  };
+  let busy = false;
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('[data-do]'); if (!b || b.disabled || busy) return;
+    busy = true; try { await D[b.dataset.do](b); } catch (x) { say(x); } finally { busy = false; }
+  });
+  $('#where').addEventListener('click', e => { e.preventDefault(); if (!live) D.home(); });
+  document.addEventListener('change', e => { if (e.target.dataset.move) { delete e.target.dataset.dirty; doing('move', { person: e.target.dataset.move, team: +e.target.value }); } });
+})();
+</script>
+</body>
+</html>
