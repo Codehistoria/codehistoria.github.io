@@ -43,7 +43,7 @@
     app.innerHTML = `<form class="narrow" id="join"><h1>${esc(room.title)}</h1><p>Your name is shown to the room and to your team. A first name is enough.</p>
       <label for="name">Your name</label><input type="text" id="name" maxlength="40" autocomplete="given-name" required>
       ${room.background.map((b, i) => `<label for="bg${i}">${esc(b.text)}</label><select id="bg${i}" required><option value="">Choose one</option>${b.options.map((o, j) => `<option value="${j}">${esc(o)}</option>`).join('')}</select>`).join('')}
-      <p class="muted" style="margin-top:1rem">Your answers are used only to mix the teams. Everything from this session is deleted within about 30 days.</p>
+      <p class="muted" style="margin-top:1rem">Your answers are used only to mix the teams. What you write is stored until the facilitator deletes the session.</p>
       <button class="btn btn-solid">Join</button></form>`;
     $('#join').onsubmit = async e => {
       e.preventDefault(); if (busy) return; busy = true;
