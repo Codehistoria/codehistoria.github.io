@@ -19,7 +19,7 @@
 /* What each person sees on their own phone or laptop. */
 (() => {
   const { $, esc, letter, plural } = TBL, app = $('#app');
-  let token = TBL.store.get('token'), S = null, P = null, room = null, busy = false, matchPick = {};
+  let token = TBL.store.get('token'), S = null, P = null, room = null, busy = false, matchPick = {}, picked = {};
   let plan = {}; try { plan = JSON.parse(TBL.store.get('plan') || '{}'); } catch { /* start fresh */ }
   if (!TBL.ready) { app.innerHTML = TBL.setupNote; return; }
 
@@ -64,14 +64,15 @@
   });
 
   const speaking = s => s.speaker && s.speaker.me;
-  const speakNote = (s, what) => speaking(s)
-    ? `<div class="note"><p><strong>You are answering for your team.</strong> Talk it through and agree before you tap.</p></div>`
+  const speakNote = (s, what) => !s.team ? '<div class="note"><p>You need a team before you can take part in this step.</p></div>' : speaking(s)
+    ? `<div class="note"><p><strong>You are answering for your team.</strong> Talk it through and agree before you tap.</p>${s.mates.length ? `<label for="hand">Swap this job to someone else</label><select id="hand" data-hand><option value="">Choose a teammate</option>${s.mates.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select>` : ''}</div>`
     : `<div class="note"><p>${s.speaker ? `<strong>${esc(s.speaker.name)} is answering for your team.</strong> Put your phone down and talk it through together.` : `<strong>One of you needs to ${what} for the team.</strong> Decide who, then that person taps the button.`}</p><p><button class="btn btn-sm${s.speaker ? '' : ' btn-solid'}" data-act="speak">Answer from this device${s.speaker ? ' instead' : ''}</button></p></div>`;
   const teamList = s => s.team ? `<ul class="people"><li><strong>You</strong></li>${s.mates.map(m => `<li>${esc(m.name)}</li>`).join('')}</ul>` : '';
+  const tablePick = s => `<h${s.k === 'lobby' ? 1 : 2}>Which table are you at?</h${s.k === 'lobby' ? 1 : 2}><p>The people at your table are your team, so stay where you are.</p><div class="tables">${Array.from({ length: s.tables }, (_, i) => `<button type="button" class="btn${s.team === i + 1 ? ' btn-solid' : ''}" aria-pressed="${s.team === i + 1}" data-act="table" data-t="${i + 1}">Table ${i + 1}</button>`).join('')}</div>`;
   const triesFor = (s, q) => (s.attempts || []).filter(a => a.q === q);
 
   const V = {
-    lobby: s => s.team ? `<h1>You are in Team ${s.team}</h1><p>Find each other and sit together.</p>${teamList(s)}` : `<h1>You’re in, ${esc(s.name)}</h1><p>Keep this page open. Teams appear here in a moment.</p><p class="muted">${plural(s.people, 'person', 'people')} here so far.</p>`,
+    lobby: s => s.tables ? `${tablePick(s)}${s.team ? `<h2 style="margin-top:1.8rem">You are in Team ${s.team}</h2>${teamList(s)}` : ''}` : s.team ? `<h1>You are in Team ${s.team}</h1><p>Find each other and sit together.</p>${teamList(s)}` : `<h1>You’re in, ${esc(s.name)}</h1><p>Keep this page open. Teams appear here in a moment.</p><p class="muted">${plural(s.people, 'person', 'people')} here so far.</p>`,
     quiz: s => {
       const n = Object.keys(s.answers).length, t = s.questions.length;
       if (s.quizDone) return `<h1>Your answers are in</h1><p>Please don’t compare notes yet. You will need them in a minute.</p><p class="muted">${s.done} of ${s.people} finished.</p>`;
@@ -106,16 +107,16 @@
         <p class="muted">${s.voted} of ${plural(s.teams, 'team')} ready. Every choice appears at the same moment.</p>`;
     },
     reveal: s => `<h1>Every team’s choice</h1><p>${esc(s.task.text)}</p>${TBL.votesHtml(s.task, s.votes)}<p>Be ready to defend yours.</p>`,
-    peer: s => `<h1>Feedback for your team</h1><p>Tell each person one thing you appreciated and one thing you would ask for. They will see your words, not your name, after everyone has finished. In a small team they may guess.</p>
-      ${s.mates.map((m, i) => { const f = s.sent[m.id]; return `<form class="panel" data-peer="${esc(m.id)}" data-i="${i}"><h2>${esc(m.name)}${f ? ' <span class="muted">sent</span>' : ''}</h2><label for="pa${i}">I appreciated…</label><textarea id="pa${i}" maxlength="500">${esc(f ? f.appreciate : '')}</textarea><label for="pr${i}">I would ask you to…</label><textarea id="pr${i}" maxlength="500">${esc(f ? f.request : '')}</textarea><p style="margin-top:.8rem"><button class="btn btn-solid">${f ? 'Update' : 'Send'}</button></p></form>`; }).join('') || '<p>You have no teammates to write to.</p>'}`,
-    debrief: s => `<h1>Did the team beat its best person?</h1><p>These bars count first choices only, out of ${s.max}. You got <strong>${s.myRight}</strong> right on your own.</p>${TBL.resultsHtml(s.results, s.max, s.team)}${received(s)}`,
+    peer: s => `<h1>Feedback for your team</h1><p>For each person, choose something you appreciated and something you would ask for. They will see the comments, not who chose them, after everyone has finished. In a small team they may guess.</p>
+      ${s.mates.map((m, i) => { const f = s.sent[m.id]; return `<form class="panel" data-peer="${esc(m.id)}" data-i="${i}"><h2>${esc(m.name)}${f ? ' <span class="muted">sent</span>' : ''}</h2>${[['appreciate', 'What did you appreciate?'], ['request', 'What would you ask for?']].map(([w, l]) => `<fieldset class="picks"><legend>${l} <span class="muted">Up to three</span></legend>${s.choices[w].map((c, j) => `<label class="check"><input type="checkbox" name="${w}" value="${j}"${(picked[m.id + w] || (f ? f[w].split('\n').map(v => s.choices[w].indexOf(v)) : [])).includes(j) ? ' checked' : ''}> ${esc(c)}</label>`).join('')}</fieldset>`).join('')}<p style="margin-top:.8rem"><button class="btn btn-solid">${f ? 'Update' : 'Send'}</button></p></form>`; }).join('') || '<p>You have no teammates to write to.</p>'}`,
+    debrief: s => `<h1>Did the team beat its best person?</h1><p>This counts first choices only, out of ${s.max}. You got <strong>${s.myRight}</strong> right on your own.</p>${TBL.resultsHtml(s.results, s.max, s.team)}${received(s)}`,
     plan: s => `<h1>Plan one for your own teaching</h1><p>Draft a task that follows the 4S design. It stays on this device, so copy it before you leave.</p>
       ${[['problem', 'Significant problem', 'What real decision would your students care about?'], ['options', 'Specific choice', 'What three or four defensible options will they choose between?'], ['same', 'Same problem', 'What does every team need in front of them?'], ['report', 'Simultaneous reporting', 'How will all the teams show their choice at once?']].map(([k, l, h]) => `<label for="pl_${k}">${l}</label><p class="muted" style="margin:0 0 .4rem">${h}</p><textarea id="pl_${k}" data-plan="${k}">${esc(plan[k] || '')}</textarea>`).join('')}
       <p style="margin-top:1rem"><button class="btn btn-solid" data-act="copyplan">Copy my plan</button></p>${received(s)}`,
     end: s => `<h1>Thank you, ${esc(s.name)}</h1><p>That was one full cycle of Team Based Learning.</p>${TBL.resultsHtml(s.results, s.max, s.team)}${Object.values(plan).some(v => v) ? '<p><button class="btn" data-act="copyplan">Copy my plan</button></p>' : ''}${received(s)}`,
     card: s => TBL.cardHtml(s.card)
   };
-  const received = s => s.received && s.received.length ? `<h2>From your teammates</h2>${s.received.map(r => `<div class="panel"><p><strong>Appreciated:</strong> ${esc(r.appreciate)}</p><p><strong>Request:</strong> ${esc(r.request)}</p></div>`).join('')}` : '';
+  const received = s => s.received && s.received.length ? `<h2>From your teammates</h2>${[['appreciate', 'They appreciated'], ['request', 'They asked for']].map(([w, l]) => { const n = {}; s.received.forEach(r => r[w].split('\n').forEach(c => n[c] = (n[c] || 0) + 1)); return `<div class="panel"><h3>${l}</h3><ul class="got">${Object.entries(n).sort((a, b) => b[1] - a[1]).map(([c, k]) => `<li>${esc(c)}${k > 1 ? ` <span class="muted">from ${k} people</span>` : ''}</li>`).join('')}</ul></div>`; }).join('')}` : '';
   function answered(s, q, i, mine) {
     const my = mine ? s.answers[i] : null;
     return `<section class="q"><h2><span class="num">Question ${i + 1}</span>${esc(q.text)}</h2>${q.options.map((o, j) => { const ok = j === q.correct; return ok || my === j ? `<div class="choice fixed${ok ? ' right' : ' wrong'}"><span class="let">${letter(j)}</span><span class="txt">${esc(o)}</span>${my === j ? '<span class="tag">You chose this</span>' : ''}</div>` : ''; }).join('')}${q.explain ? `<p class="explain">${esc(q.explain)}</p>` : ''}</section>`;
@@ -125,7 +126,7 @@
   function show(s) {
     S = s; $('#where').textContent = TBL.stepName(s); $('#who').textContent = s.name + (s.team ? ` · Team ${s.team}` : '');
     if (seen !== s.step) app.innerHTML = '';           // nothing typed in one step carries into the next
-    TBL.draw(app, `<div class="narrow" data-step="${s.step}">${(V[s.k] || (() => ''))(s)}</div>`);
+    TBL.draw(app, `<div class="narrow" data-step="${s.step}">${s.tables && !s.team && s.k !== 'lobby' ? `<div class="panel">${tablePick(s)}</div>` : ''}${(V[s.k] || (() => ''))(s)}</div>`);
     if (seen !== s.step) { seen = s.step; scrollTo(0, 0); }
   }
   const redraw = () => S && show(S);
@@ -134,6 +135,7 @@
     const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
     const q = +b.dataset.q, c = +b.dataset.c, a = b.dataset.act;
     if (a === 'answer') { S.answers = { ...S.answers, [q]: c }; redraw(); act('answer', { q, choice: c }); }
+    else if (a === 'table') act('table', { table: +b.dataset.t });
     else if (a === 'ask') confirmScratch(q, c);
     else if (a === 'vote' || a === 'reason') { const r = $('#reason'); if (await act('vote', { choice: a === 'vote' ? c : S.vote.choice, reason: r.value })) { delete r.dataset.dirty; TBL.toast(a === 'vote' ? 'Choice saved. You can change it until the reveal.' : 'Reason saved'); } }
     else if (a === 'copyplan') { const L = { problem: 'Significant problem', options: 'Specific choice', same: 'Same problem', report: 'Simultaneous reporting' }; TBL.copy(Object.keys(L).map(k => `${L[k]}\n${plan[k] || '–'}`).join('\n\n')); }
@@ -143,7 +145,12 @@
     const f = e.target;
     if (f.id === 'appealForm') { e.preventDefault(); if ($('#apQ').value === '') return TBL.toast('Choose a question to appeal.');
       if (await act('appeal', { q: +$('#apQ').value, argument: $('#apA').value, evidence: $('#apE').value })) { ['apQ', 'apA', 'apE'].forEach(i => { const el = document.getElementById(i); if (el) { el.value = ''; delete el.dataset.dirty; } }); TBL.toast('Appeal sent'); } }
-    if (f.dataset.peer) { e.preventDefault(); const i = f.dataset.i; if (await act('peer', { to: f.dataset.peer, appreciate: $('#pa' + i).value, request: $('#pr' + i).value })) TBL.toast('Feedback saved'); }
+    if (f.dataset.peer) { e.preventDefault(); const got = w => [...f.querySelectorAll(`[name=${w}]:checked`)].map(c => +c.value); if (!got('appreciate').length || !got('request').length) return TBL.toast('Choose at least one of each.'); if (await act('peer', { to: f.dataset.peer, appreciate: got('appreciate'), request: got('request') })) TBL.toast('Feedback saved'); }
+  });
+  app.addEventListener('change', async e => {
+    const t = e.target, f = t.closest('[data-peer]');
+    if (f) { const on = [...f.querySelectorAll(`[name=${t.name}]:checked`)]; if (on.length > 3) { t.checked = false; TBL.toast('Choose up to three.'); } picked[f.dataset.peer + t.name] = [...f.querySelectorAll(`[name=${t.name}]:checked`)].map(c => +c.value); }
+    if ('hand' in t.dataset && t.value) { const to = t.value; delete t.dataset.dirty; if (await act('hand_over', { to })) TBL.toast('Swapped'); }
   });
   app.addEventListener('change', e => { if (e.target.dataset.match) { matchPick[e.target.dataset.match] = e.target.value; redraw(); } });
   app.addEventListener('input', e => { if (e.target.dataset.plan) { plan[e.target.dataset.plan] = e.target.value; TBL.store.set('plan', JSON.stringify(plan)); } });

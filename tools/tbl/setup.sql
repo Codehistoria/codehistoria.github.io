@@ -35,6 +35,7 @@ create table if not exists tbl.sessions (
   teams int not null default 0,     -- 0 until teams are formed
   created_at timestamptz not null default now()
 );
+alter table tbl.sessions add column if not exists tables int not null default 0;  -- above 0 when teams sit at numbered tables
 create table if not exists tbl.participants (
   id uuid primary key default gen_random_uuid(),
   session_id uuid not null references tbl.sessions on delete cascade,
@@ -141,10 +142,30 @@ begin
     select id, ((row_number() over (order by background, random()) - 1) % n)::int + 1 as t
     from tbl.participants where session_id = sid)
   update tbl.participants p set team = d.t from dealt d where p.id = d.id;
-  update tbl.sessions set teams = n where id = sid;
+  update tbl.sessions set teams = n, tables = 0 where id = sid;
   delete from tbl.speakers where session_id = sid;
   insert into tbl.speakers select sid, g, null from generate_series(1, n) g;
 end $$;
+
+-- The comments people may pick from in peer feedback.
+create or replace function tbl.peer_choices(c jsonb) returns jsonb
+language sql stable set search_path = '' as $$
+  select jsonb_build_object(
+    'appreciate', case when jsonb_array_length(coalesce(c->'peer'->'appreciate', '[]')) > 0 then c->'peer'->'appreciate' else
+      '["You made sure everyone was heard","You explained your thinking clearly","You brought evidence to the discussion","You asked a question that moved us on","You were willing to change your mind","You kept us focused"]' end,
+    'request', case when jsonb_array_length(coalesce(c->'peer'->'request', '[]')) > 0 then c->'peer'->'request' else
+      '["Share your view earlier","Give quieter people more space","Explain the reasons for your answer","Speak up when you disagree","Help us check the evidence before we decide","Keep doing what you are doing"]' end)
+$$;
+
+-- Passes the answering role to the next person in the team, in the order they joined.
+create or replace function tbl.rotate(sid uuid, t int) returns void
+language sql set search_path = '' as $$
+  update tbl.speakers v set participant_id = (
+    select p.id from tbl.participants p left join tbl.participants cur on cur.id = v.participant_id
+    where p.session_id = sid and p.team = t
+    order by cur.id is not null and (p.joined_at, p.id) <= (cur.joined_at, cur.id), p.joined_at, p.id limit 1)
+  where v.session_id = sid and v.team = t
+$$;
 
 -- "Right" counts first choices only, so a team can be compared fairly with an individual.
 create or replace function tbl.results(s tbl.sessions) returns jsonb
@@ -160,8 +181,9 @@ language sql stable set search_path = '' as $$
          from generate_series(0, jsonb_array_length(s.content->'questions') - 1) qs(qn)
          left join tbl.attempts x on x.session_id = s.id and x.team = g and x.q = qs.qn and x.correct
          left join tbl.appeals ap on ap.session_id = s.id and ap.team = g and ap.q = qs.qn and ap.status = 'accepted') as points
-    from generate_series(1, s.teams) g)
+    from generate_series(1, s.teams) g where exists (select 1 from tbl.participants p where p.session_id = s.id and p.team = g))
   select coalesce(jsonb_agg(jsonb_build_object('team', tm.team, 'right', tm.ok, 'points', tm.points,
+      'scores', (select coalesce(jsonb_agg(ok order by ok), '[]') from ind where ind.team = tm.team),
       'average', (select round(avg(ok), 1) from ind where ind.team = tm.team),
       'best', (select max(ok) from ind where ind.team = tm.team)) order by tm.team), '[]')
   from tm
@@ -183,10 +205,12 @@ $$;
 create or replace function tbl.room(s tbl.sessions) returns jsonb
 language plpgsql stable set search_path = '' as $$
 declare
-  st jsonb := s.steps->s.step; k text := s.steps->s.step->>'k'; c jsonb := s.content; r jsonb;
+  st jsonb := s.steps->s.step; k text := s.steps->s.step->>'k'; c jsonb := s.content; r jsonb; ids int[];
 begin
+  -- Teams with somebody in them: an empty table is not a team.
+  select coalesce(array_agg(distinct team order by team), '{}') into ids from tbl.participants where session_id = s.id and team is not null;
   r := jsonb_build_object('title', s.title, 'code', s.code, 'step', s.step, 'k', k, 'of', st->>'of', 'i', (st->>'i')::int,
-    'steps', jsonb_array_length(s.steps), 'tasks', jsonb_array_length(c->'tasks'), 'endsAt', s.ends_at, 'teams', s.teams,
+    'steps', jsonb_array_length(s.steps), 'tasks', jsonb_array_length(c->'tasks'), 'endsAt', s.ends_at, 'teams', s.teams, 'tables', s.tables, 'teamIds', to_jsonb(ids),
     'people', (select count(*) from tbl.participants where session_id = s.id));
   if k = 'lobby' then
     r := r || jsonb_build_object('names', (select coalesce(jsonb_agg(jsonb_build_object('name', name, 'team', team) order by team, joined_at), '[]') from tbl.participants where session_id = s.id));
@@ -197,7 +221,7 @@ begin
     if k = 'quiz' then
       r := r || jsonb_build_object('done', (select count(*) from tbl.participants where session_id = s.id and quiz_done));
     else
-      r := r || jsonb_build_object('progress', (select coalesce(jsonb_agg((select count(*) from tbl.attempts x where x.session_id = s.id and x.team = g and x.correct) order by g), '[]') from generate_series(1, s.teams) g));
+      r := r || jsonb_build_object('progress', (select coalesce(jsonb_agg((select count(*) from tbl.attempts x where x.session_id = s.id and x.team = g and x.correct) order by g), '[]') from unnest(ids) g));
     end if;
   elsif k = 'appeals' then
     r := r || jsonb_build_object('questions', c->'questions', 'source', c->'source', 'appealCount', (select count(*) from tbl.appeals where session_id = s.id));
@@ -212,6 +236,8 @@ begin
       r := r || jsonb_build_object('votes', (select coalesce(jsonb_agg(jsonb_build_object('team', team, 'choice', choice, 'reason', reason) order by team), '[]')
         from tbl.votes where session_id = s.id and task = (st->>'i')::int));
     end if;
+  elsif k = 'peer' then
+    r := r || jsonb_build_object('choices', tbl.peer_choices(c));
   elsif k in ('debrief', 'end') then
     r := r || jsonb_build_object('results', tbl.results(s), 'max', jsonb_array_length(c->'questions'));
   end if;
@@ -247,7 +273,7 @@ begin
   if coalesce(nm, '') = '' then raise exception 'Enter your name first.'; end if;
   if (select count(*) from tbl.participants where session_id = s.id) >= 200 then raise exception 'This session is full.'; end if;
   if length(p_background::text) > 200 then raise exception 'Those answers are too long.'; end if;
-  if s.teams > 0 then      -- latecomers go to the smallest team
+  if s.teams > 0 and s.tables = 0 then      -- latecomers go to the smallest team; at tables they choose their own
     select g into t from generate_series(1, s.teams) g
     order by (select count(*) from tbl.participants x where x.session_id = s.id and x.team = g), g limit 1;
   end if;
@@ -267,7 +293,7 @@ begin
   r := r || jsonb_build_object('now', clock_timestamp(), 'name', p.name, 'team', p.team, 'quizDone', p.quiz_done,
     'mates', (select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name) order by x.joined_at), '[]')
               from tbl.participants x where x.session_id = s.id and x.team = p.team and x.id <> p.id),
-    'speaker', (select jsonb_build_object('name', x.name, 'me', x.id = p.id) from tbl.speakers v join tbl.participants x on x.id = v.participant_id where v.session_id = s.id and v.team = p.team));
+    'speaker', (select jsonb_build_object('id', x.id, 'name', x.name, 'me', x.id = p.id) from tbl.speakers v join tbl.participants x on x.id = v.participant_id where v.session_id = s.id and v.team = p.team));
   if k in ('quiz', 'clarify') then
     r := r || jsonb_build_object('answers', (select coalesce(jsonb_object_agg(q, choice), '{}') from tbl.answers where participant_id = p.id));
   end if;
@@ -299,7 +325,7 @@ create or replace function public.tbl_act(p_token uuid, p_action text, p_args js
 language plpgsql security definer set search_path = '' as $$
 declare
   s tbl.sessions; p tbl.participants; k text; qn int; ch int; opts int; cnt int; ok boolean; tk int;
-  t1 text; t2 text; other tbl.participants;
+  t1 text; t2 text; other tbl.participants; ch_all jsonb;
 begin
   select * into p from tbl.participants where token = p_token;
   if p.id is null then raise exception 'You are no longer in this session. Join again with the code.'; end if;
@@ -322,6 +348,20 @@ begin
   elsif p_action = 'speak' then
     if p.team is null then raise exception 'Teams have not been formed yet.'; end if;
     update tbl.speakers set participant_id = p.id where session_id = s.id and team = p.team;
+
+  elsif p_action = 'table' then
+    if s.tables = 0 then raise exception 'Teams are not being set by table.'; end if;
+    if p.team is not null and k <> 'lobby' then raise exception 'You already have a table. Ask the facilitator to move you.'; end if;
+    tk := (p_args->>'table')::int;
+    if tk is null or tk < 1 or tk > s.tables then raise exception 'There is no such table.'; end if;
+    update tbl.speakers set participant_id = null where session_id = s.id and participant_id = p.id;
+    update tbl.participants set team = tk where id = p.id;
+
+  elsif p_action = 'hand_over' then
+    select * into other from tbl.participants where id = (p_args->>'to')::uuid and session_id = s.id and team = p.team;
+    if other.id is null then raise exception 'That person is not in your team.'; end if;
+    update tbl.speakers set participant_id = other.id where session_id = s.id and team = p.team and participant_id = p.id;
+    if not found then raise exception 'Another device is answering for your team now.'; end if;
 
   elsif p_action in ('scratch', 'appeal', 'vote') then
     perform 1 from tbl.speakers where session_id = s.id and team = p.team and participant_id = p.id for update;
@@ -355,8 +395,13 @@ begin
     if k <> 'peer' then raise exception 'Peer feedback has closed.'; end if;
     select * into other from tbl.participants where id = (p_args->>'to')::uuid and session_id = s.id and team = p.team and id <> p.id;
     if other.id is null then raise exception 'That person is not in your team.'; end if;
-    t1 := left(trim(p_args->>'appreciate'), 500); t2 := left(trim(p_args->>'request'), 500);
-    if coalesce(t1, '') = '' or coalesce(t2, '') = '' then raise exception 'Write one thing you appreciated and one request.'; end if;
+    -- Only positions in the list are accepted, never text, so nobody can write their own.
+    ch_all := tbl.peer_choices(s.content);
+    if jsonb_typeof(p_args->'appreciate') is distinct from 'array' or jsonb_typeof(p_args->'request') is distinct from 'array' then raise exception 'Reload this page, then choose your comments.'; end if;
+    select string_agg(x.v, E'\n' order by x.o) into t1 from jsonb_array_elements_text(ch_all->'appreciate') with ordinality x(v, o) where p_args->'appreciate' @> to_jsonb((x.o - 1)::int);
+    select string_agg(x.v, E'\n' order by x.o) into t2 from jsonb_array_elements_text(ch_all->'request') with ordinality x(v, o) where p_args->'request' @> to_jsonb((x.o - 1)::int);
+    if t1 is null or t2 is null then raise exception 'Choose at least one thing you appreciated and one request.'; end if;
+    if jsonb_array_length(p_args->'appreciate') > 3 or jsonb_array_length(p_args->'request') > 3 then raise exception 'Choose up to three of each.'; end if;
     insert into tbl.peer values (p.id, other.id, t1, t2) on conflict (from_id, to_id) do update set appreciate = excluded.appreciate, request = excluded.request;
   else
     raise exception 'Unknown action.';
@@ -442,6 +487,7 @@ begin
     if i is null or i < 0 or i >= jsonb_array_length(s.steps) then raise exception 'There is no such step.'; end if;
     -- "from" stops a double press from skipping a step.
     if (p_args->>'from')::int is distinct from s.step then return '{"ok":true}'; end if;
+    if i > 0 and s.tables > 0 and not exists (select 1 from tbl.participants where session_id = s.id and team is not null) then raise exception 'Nobody has chosen a table yet.'; end if;
     if i > 0 and s.teams = 0 then
       select count(*) into n from tbl.participants where session_id = s.id;
       if n = 0 then raise exception 'Nobody has joined yet.'; end if;
@@ -459,6 +505,23 @@ begin
     if exists (select 1 from tbl.attempts where session_id = s.id) then raise exception 'Teams are fixed once the team quiz has started. You can still move one person.'; end if;
     if n is null or n < 1 or n > (select count(*) from tbl.participants where session_id = s.id) then raise exception 'Choose between 1 team and one team per person.'; end if;
     perform tbl.form_teams(s.id, n);
+
+  elsif p_action = 'tables' then
+    n := (p_args->>'n')::int;
+    if exists (select 1 from tbl.attempts where session_id = s.id) then raise exception 'Teams are fixed once the team quiz has started. You can still move one person.'; end if;
+    if n is null or n < 1 or n > 40 then raise exception 'Choose between 1 and 40 tables.'; end if;
+    -- Coming from mixed teams, everyone chooses again; otherwise only people at a table that has gone.
+    update tbl.participants set team = null where session_id = s.id and (s.tables = 0 or team > n);
+    update tbl.sessions set teams = n, tables = n where id = s.id;
+    delete from tbl.speakers where session_id = s.id and (s.tables = 0 or team > n);
+    insert into tbl.speakers select s.id, g, null from generate_series(1, n) g on conflict do nothing;
+
+  elsif p_action = 'speaker' then
+    if not exists (select 1 from tbl.participants where session_id = s.id and team = (p_args->>'team')::int and id = (p_args->>'person')::uuid) then raise exception 'That person is not in that team.'; end if;
+    update tbl.speakers set participant_id = (p_args->>'person')::uuid where session_id = s.id and team = (p_args->>'team')::int;
+
+  elsif p_action = 'rotate' then
+    perform tbl.rotate(s.id, g) from generate_series(1, s.teams) g;
 
   elsif p_action = 'move' then
     n := (p_args->>'team')::int;

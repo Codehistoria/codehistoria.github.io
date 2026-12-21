@@ -104,15 +104,27 @@ const TBL = (() => {
 
   const cardHtml = c => `<p class="eyebrow">What just happened?</p><h1>${esc(c?.title)}</h1><p class="card-body">${esc(c?.body)}</p>${c?.why ? `<p class="card-why"><strong>Why it works.</strong> ${esc(c.why)}</p>` : ''}`;
 
-  /* Individuals against their team, on first choices only. */
+  /* Everyone's score as a dot, with the median, the range and the team's own score.
+     First choices only, so a team and a person are measured the same way. */
+  const median = a => { const n = a.length, h = n >> 1; return n ? (n % 2 ? a[h] : (a[h - 1] + a[h]) / 2) : null; };
+  const spread = a => a.length ? (a[0] === a[a.length - 1] ? `everyone got ${a[0]}` : `range ${a[0]} to ${a[a.length - 1]}`) : 'no individual scores';
   function resultsHtml(rs, max, mine) {
-    const pc = v => `${Math.round(100 * (v || 0) / max)}%`;
-    const bar = (cls, v, label) => `<div class="bar-row"><span>${label}</span><div class="bar"><i class="${cls}" style="width:${pc(v)}"></i></div><b>${v ?? '–'}</b></div>`;
-    return `<div class="results">${rs.map(r => `<section class="result${r.team === mine ? ' mine' : ''}"><h3>Team ${r.team}${r.team === mine ? ' (yours)' : ''}</h3>
-      ${bar('avg', r.average, 'Average person')}${bar('best', r.best, 'Best person')}${bar('team', r.right, 'Team')}
-      <p class="muted">${plural(r.points, 'point')} of ${max * 4} on the scratch card, with appeals</p></section>`).join('')}</div>`;
+    const x = v => 100 * v / max, all = rs.flatMap(r => r.scores).sort((p, q) => p - q), teams = rs.map(r => r.right).sort((p, q) => p - q);
+    function plot(scores, team, name) {
+      const count = {}; scores.forEach(v => count[v] = (count[v] || 0) + 1);
+      const tall = Math.max(1, ...Object.values(count)), gap = Math.min(.8, 3.4 / tall), m = median(scores);
+      const dots = Object.entries(count).map(([v, n]) => Array.from({ length: n }, (_, i) => `<i class="dot" style="left:${x(v)}%;bottom:${(.35 + i * gap).toFixed(2)}em" title="${plural(n, 'person', 'people')} got ${v}"></i>`).join('')).join('');
+      return `<div class="plot" role="img" aria-label="${esc(`${name}: median ${m ?? 'none'}, ${spread(scores)}${team == null ? '' : `, team ${team}`}`)}" style="height:${(1.9 + (tall - 1) * gap).toFixed(2)}em">
+        ${scores.length ? `<i class="range" style="left:${x(scores[0])}%;width:${x(scores[scores.length - 1] - scores[0])}%"></i>` : ''}${dots}${m == null ? '' : `<i class="median" style="left:${x(m)}%" title="Median ${m}"></i>`}${team == null ? '' : `<i class="teammark" style="left:${x(team)}%" title="Team got ${team}"></i>`}</div>`;
+    }
+    const row = (name, scores, team, extra, cls) => `<div class="res-row ${cls || ''}"><div class="res-name"><strong>${name}</strong><span>Median ${median(scores) ?? '–'}, ${spread(scores)}${extra}</span></div>${plot(scores, team, name)}</div>`;
+    const beat = rs.filter(r => r.scores.length && r.right > r.scores[r.scores.length - 1]).length, rated = rs.filter(r => r.scores.length).length;
+    return `<div class="results"><p class="res-sum">${rated ? `${beat} of ${plural(rated, 'team')} beat ${rated === 1 ? 'its' : 'their'} best person. The median person got <strong>${median(all)}</strong> right and the median team got <strong>${median(teams)}</strong>.` : 'No individual scores yet.'}</p>
+      <p class="key"><span><i class="dot"></i>One person</span><span><i class="median"></i>Median person</span><span><i class="teammark"></i>Team</span></p>
+      ${rs.length > 1 ? row('Everyone', all, null, '', 'whole') : ''}${rs.map(r => row(`Team ${r.team}${r.team === mine ? ' (yours)' : ''}`, r.scores, r.right, `. Team got <b>${r.right}</b>, with ${r.points} of ${max * 4} points`, r.team === mine ? 'mine' : '')).join('')}
+      <div class="res-row axis" aria-hidden="true"><span class="res-name">Right first time</span><div class="plot">${Array.from({ length: max + 1 }, (_, i) => `<span style="left:${x(i)}%">${i}</span>`).join('')}</div></div></div>`;
   }
-  const votesHtml = (task, votes) => `<div class="votes">${task.options.map((o, i) => { const v = votes.filter(x => x.choice === i); return `<section class="vote-col${v.length ? '' : ' none'}"><h3><span class="let">${letter(i)}</span> ${esc(o)}</h3>${v.map(x => `<div class="vote"><strong>Team ${x.team}</strong>${x.reason ? `<p>${esc(x.reason)}</p>` : ''}</div>`).join('') || '<p class="muted">No team chose this</p>'}</section>`; }).join('')}</div>`;
+  const votesHtml = (task, votes) => `<div class="votes" style="--n:${task.options.length}">${task.options.map((o, i) => { const v = votes.filter(x => x.choice === i); return `<section class="vote-col${v.length ? '' : ' none'}"><h3><span class="let">${letter(i)}</span> ${esc(o)}</h3>${v.map(x => `<div class="vote"><strong>Team ${x.team}</strong>${x.reason ? `<p>${esc(x.reason)}</p>` : ''}</div>`).join('') || '<p class="muted">No team chose this</p>'}</section>`; }).join('')}</div>`;
 
   /* Questions in the order the room found them hardest. */
   const hardest = tr => [...tr].filter(t => t.people || t.teams).sort((a, b) => (a.teams ? a.teamsRight / a.teams : 1) - (b.teams ? b.teamsRight / b.teams : 1) || (a.people ? a.peopleRight / a.people : 1) - (b.people ? b.peopleRight / b.people : 1));

@@ -68,7 +68,7 @@
   function edit(c) {
     reset('Edit activity');
     const T = clone(TBL_TEMPLATE);
-    A = { ...T, ...c, minutes: { ...T.minutes, ...c.minutes }, cards: { ...T.cards, ...c.cards } };
+    A = { ...T, ...c, peer: { ...T.peer, ...c.peer }, minutes: { ...T.minutes, ...c.minutes }, cards: { ...T.cards, ...c.cards } };
     drawEditor();
   }
   const total = () => { const m = A.minutes, n = A.tasks.length, off = k => A.skip.includes(k), cards = 6 + (n ? 1 : 0) - ['appeals', 'peer'].filter(off).length; return PHASES.reduce((t, [k]) => t + (off(k) ? 0 : 1) * (+m[k] || 0) * (k === 'task' || k === 'reveal' ? n : k === 'card' ? cards : k === 'match' && !A.match.length ? 0 : 1), 0); };
@@ -92,6 +92,7 @@
       <details id="d_skip"><summary>Steps to include</summary><p class="muted">Leave some out for a shorter session. The two quizzes, clarification, tasks and debrief always run.</p>${[['appeals', 'Appeals'], ['match', 'Step back: match the technique'], ['peer', 'Peer feedback'], ['plan', 'Plan your own']].map(([k, l]) => `<label class="check"><input type="checkbox" data-skip="${k}"${A.skip.includes(k) ? '' : ' checked'}> ${l}</label>`).join('')}</details>
       <details id="d_bg"><summary>Joining questions, used to mix teams</summary>${A.background.map((q, i) => item('background', q, i, 'Joining question')).join('')}${A.background.length < 3 ? '<button class="btn" data-do="add" data-l="background">Add joining question</button>' : ''}</details>
       <details id="d_cards"><summary>“What just happened?” cards</summary>${Object.keys(cardName).map(k => `<section class="edit-q"><h3>${cardName[k]}</h3>${field(`cards.${k}.title`, 'Heading', A.cards[k].title)}${field(`cards.${k}.body`, 'Text', A.cards[k].body, true)}${field(`cards.${k}.why`, 'Why it works', A.cards[k].why, true)}</section>`).join('')}</details>
+      <details id="d_peer"><summary>Peer feedback comments</summary><p class="muted">People can only choose from these lists. Put one comment on each line, up to 12.</p>${[['appreciate', 'Things to appreciate'], ['request', 'Things to ask for']].map(([k, l]) => `<label for="peer_${k}">${l}</label><textarea id="peer_${k}" data-lines="${k}" rows="7">${esc(A.peer[k].join('\n'))}</textarea>`).join('')}</details>
       <details id="d_match"><summary>Step back: match the technique</summary>${A.match.map((m, i) => `<section class="edit-q"><header><h3>Pair ${i + 1}</h3><button class="x" data-do="rm" data-l="match" data-i="${i}" aria-label="Delete pair ${i + 1}">×</button></header>${field(`match.${i}.did`, 'What they did', m.did)}${field(`match.${i}.term`, 'Its name', m.term)}</section>`).join('')}<button class="btn" data-do="add" data-l="match">Add pair</button></details>
       <details id="d_file"><summary>Back up or share this activity</summary><p>The file holds the correct answers, so don’t put it on your public website.</p><div class="row">${TBL.demo ? '' : '<button class="btn" data-do="download">Save as a file</button>'}<button class="btn" data-do="copyfile">Copy as text</button></div></details>
       <div class="savebar"><button class="btn btn-solid" data-do="save">Save</button><button class="btn" data-do="home">Back to activities</button></div></div>`);
@@ -100,6 +101,7 @@
   app.addEventListener('input', e => {
     if (!A) return; const t = e.target;
     if (t.dataset.p) { const [o, k] = at(t.dataset.p); o[k] = t.value; dirty = true; }
+    if (t.dataset.lines) { A.peer[t.dataset.lines] = [...new Set(t.value.split('\n').map(x => x.trim().slice(0, 120)).filter(Boolean))].slice(0, 12); dirty = true; }
     if (t.dataset.ok) { A.questions[+t.dataset.ok].correct = +t.value; dirty = true; }
     if (t.dataset.skip) { A.skip = A.skip.filter(k => k !== t.dataset.skip); if (!t.checked) A.skip.push(t.dataset.skip); dirty = true; $('#d_time summary').textContent = `Timings: ${total()} minutes in total`; }
     if (t.dataset.min) { A.minutes[t.dataset.min] = Math.max(0, +t.value || 0); dirty = true; $('#d_time summary').textContent = `Timings: ${total()} minutes in total`; }
@@ -115,28 +117,33 @@
   addEventListener('beforeunload', e => { if (dirty && !TBL.demo) e.preventDefault(); });
 
   /* ---- Running a session ---- */
-  function run(id) { reset(); live = id; P = TBL.poll(() => host('state', { session: id }), show, e => { say(e); home(); }); }
+  function run(id) { reset(); live = id; mode = null; P = TBL.poll(() => host('state', { session: id }), show, e => { say(e); home(); }); }
   const doing = async (a, args) => { try { await host(a, { session: live, ...args }); await P.now(); return true; } catch (e) { say(e); return false; } };
 
-  const teamSel = (p, n) => `<select id="mv_${p.id}" data-move="${p.id}" aria-label="Team for ${esc(p.name)}">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${p.team === i + 1 ? ' selected' : ''}>Team ${i + 1}</option>`).join('')}</select>`;
+  const teamSel = (p, n) => `<select id="mv_${p.id}" data-move="${p.id}" aria-label="Team for ${esc(p.name)}">${Array.from({ length: n }, (_, i) => `<option value="${i + 1}"${p.team === i + 1 ? ' selected' : ''}>Team ${i + 1}</option>`).join('')}</select>`.replace('>', p.team ? '>' : '><option value="">Choose</option>');
+  const waiting = s => s.roster.filter(p => !p.team);
+  /* Who answers for each team, and ways to swap them. */
+  const answering = s => `<section class="panel"><h2>Who is answering</h2><p class="muted">Swap the job so that different people get a turn.</p>${s.teamIds.map(t => { const m = s.roster.filter(p => p.team === t), on = m.find(p => p.speaker); return `<div class="opt who-row"><label for="sp_${t}">Team ${t}</label><select id="sp_${t}" data-speaker="${t}">${on ? '' : '<option value="">Nobody yet</option>'}${m.map(p => `<option value="${p.id}"${p === on ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>`; }).join('')}<p style="margin-top:.9rem"><button class="btn" data-do="rotate">Swap to the next person in every team</button></p></section>`;
   function roster(s, extra) {
     const li = p => `<li><span>${esc(p.name)}${p.speaker ? ' <span class="muted">(answering)</span>' : ''}${extra ? ` <span class="muted">${extra(p)}</span>` : ''}</span>${s.teams ? teamSel(p, s.teams) : ''}<button class="x" data-do="kick" data-id="${p.id}" data-name="${esc(p.name)}" aria-label="Remove ${esc(p.name)}">×</button></li>`;
     if (!s.teams) return `<div class="team-box"><ul>${s.roster.map(li).join('') || '<li>Nobody yet</li>'}</ul></div>`;
-    return `<div class="grid-teams">${Array.from({ length: s.teams }, (_, i) => { const m = s.roster.filter(p => p.team === i + 1); return `<section class="team-box"><h3>Team ${i + 1} <span class="muted">${m.length}</span></h3><ul>${m.map(li).join('')}</ul></section>`; }).join('')}</div>`;
+    const wait = s.tables ? waiting(s) : [];
+    return `<div class="grid-teams">${wait.length ? `<section class="team-box"><h3>No table yet <span class="muted">${wait.length}</span></h3><ul>${wait.map(li).join('')}</ul></section>` : ''}${Array.from({ length: s.teams }, (_, i) => { const m = s.roster.filter(p => p.team === i + 1); return `<section class="team-box"><h3>Team ${i + 1} <span class="muted">${m.length}</span></h3><ul>${m.map(li).join('')}</ul></section>`; }).join('')}</div>`;
   }
   const trouble = s => `<div class="scroll"><table><tr><th>Question</th><th>People right</th><th>Teams right first time</th></tr>${TBL.hardest(s.trouble).map(t => `<tr><td>${t.q + 1}. ${esc(s.allQuestions[t.q].text)}<br><span class="muted">${esc(s.allQuestions[t.q].options[s.allQuestions[t.q].correct])}</span></td><td class="n">${t.people ? `${t.peopleRight} of ${t.people}` : '–'}</td><td class="n">${t.teams ? `${t.teamsRight} of ${t.teams}` : '–'}</td></tr>`).join('')}</table></div>`;
+  let mode = null; const byTable = s => mode ? mode === 'table' : !!s.tables;
   const V = {
     lobby: s => { const n = s.teams || Math.max(s.people >= 4 ? 2 : 1, Math.round(s.people / 6)); return `<h1>${plural(s.people, 'person', 'people')} joined</h1><p>Code <strong>${s.code}</strong>. Open the room screen on the projector so people can scan it.</p>
-      <div class="panel"><div class="row"><label for="nTeams" style="margin:0">Number of teams</label><input type="number" id="nTeams" min="1" value="${n}" style="width:5.5rem"><button class="btn${s.teams ? '' : ' btn-solid'}" data-do="teams">${s.teams ? 'Mix again' : 'Form teams'}</button></div><p class="muted" style="margin-top:.7rem">Five to seven people is a good size, but any split works for a small group. Teams are balanced using the joining questions, and you can move anyone.</p></div>${roster(s)}`; },
+      <div class="panel"><div class="seg" role="group" aria-label="How to form teams"><button data-do="mode" data-m="mix" aria-pressed="${!byTable(s)}">Mix people up</button><button data-do="mode" data-m="table" aria-pressed="${byTable(s)}">Use the tables people are at</button></div>${byTable(s) ? `<div class="row"><label for="nTables" style="margin:0">Number of tables</label><input type="number" id="nTables" min="1" max="40" value="${s.tables || Math.max(2, n)}" style="width:5.5rem"><button class="btn${s.tables ? '' : ' btn-solid'}" data-do="tables">${s.tables ? 'Change' : 'Use tables'}</button></div><p class="muted" style="margin-top:.7rem">${s.tables ? `Each person chooses their table number on their phone. ${waiting(s).length ? `${plural(waiting(s).length, 'person has', 'people have')} still to choose.` : 'Everyone has a table.'}` : 'Number the tables in the room first. Each person then chooses their table on their phone, and nobody has to move.'}</p></div>` : `<div class="row"><label for="nTeams" style="margin:0">Number of teams</label><input type="number" id="nTeams" min="1" value="${s.tables ? Math.max(1, Math.round(s.people / 6)) : n}" style="width:5.5rem"><button class="btn${s.teams && !s.tables ? '' : ' btn-solid'}" data-do="teams">${s.teams && !s.tables ? 'Mix again' : 'Form teams'}</button></div><p class="muted" style="margin-top:.7rem">Five to seven people is a good size, but any split works for a small group. Teams are balanced using the joining questions, and you can move anyone.</p></div>`}${roster(s)}`; },
     quiz: s => `<h1>${s.done} of ${s.people} handed in</h1><p>Keep the room quiet. Move on when nearly everyone has finished.</p>${roster(s, p => p.quizDone ? 'done' : `${p.answered} of ${s.questions.length}`)}`,
-    team: s => `<h1>Teams are scratching</h1><p>Walk round and listen. Encourage teams to hear every view before they commit.</p>${s.progress.map((n, i) => `<div class="bar-row"><span>Team ${i + 1}</span><div class="bar"><i class="team" style="width:${100 * n / s.questions.length}%"></i></div><b>${n}/${s.questions.length}</b></div>`).join('')}<h2 style="margin-top:2rem">How it is going</h2>${trouble(s)}<h2 style="margin-top:2rem">Teams</h2>${roster(s)}`,
-    appeals: s => `<h1>${s.allAppeals.length ? plural(s.allAppeals.length, 'appeal') : 'No appeals yet'}</h1><p>Accept an appeal if the argument and evidence hold up. That team then gets full points for the question.</p>${appeals(s)}`,
+    team: s => `<h1>Teams are scratching</h1><p>Walk round and listen. Encourage teams to hear every view before they commit.</p>${s.progress.map((n, i) => `<div class="bar-row"><span>Team ${s.teamIds[i]}</span><div class="bar"><i class="team" style="width:${100 * n / s.questions.length}%"></i></div><b>${n}/${s.questions.length}</b></div>`).join('')}<h2 style="margin-top:2rem">How it is going</h2>${trouble(s)}<div style="margin-top:2rem">${answering(s)}</div><h2 style="margin-top:2rem">Teams</h2>${roster(s)}`,
+    appeals: s => `<h1>${s.allAppeals.length ? plural(s.allAppeals.length, 'appeal') : 'No appeals yet'}</h1><p>Accept an appeal if the argument and evidence hold up. That team then gets full points for the question.</p>${appeals(s)}${answering(s)}`,
     clarify: s => `<h1>Talk about the top of this list</h1><p>Hardest first. The room screen shows the top three with your explanations.</p>${trouble(s)}${s.allAppeals.some(a => a.status === 'pending') ? `<h2 style="margin-top:2rem">Appeals still waiting</h2>${appeals(s)}` : ''}`,
     match: () => '<h1>Name what just happened</h1><p>People match each thing they did to its name on their own device. Then ask what they noticed.</p>',
-    task: s => `<h1>${s.voted} of ${plural(s.teams, 'team')} ready</h1><p class="card-body">${esc(s.task.text)}</p><p>Only you can see these before the reveal.</p>${TBL.votesHtml(s.task, s.liveVotes)}`,
+    task: s => `<h1>${s.voted} of ${plural(s.teamIds.length, 'team')} ready</h1><p class="card-body">${esc(s.task.text)}</p><p>Only you can see these before the reveal.</p>${TBL.votesHtml(s.task, s.liveVotes)}${answering(s)}`,
     reveal: s => `<h1>Ask teams to defend their choices</h1><p>Start with the least popular choice. Ask what would change their mind.</p>${TBL.votesHtml(s.task, s.votes)}`,
-    peer: s => `<h1>Peer feedback</h1><p>You can see who has written, but not what they wrote.</p>${roster(s, p => `${p.feedback} of ${s.roster.filter(x => x.team === p.team).length - 1} sent`)}`,
-    debrief: s => `<h1>Compare people with their team</h1><p>First choices only, out of ${s.max}.</p>${TBL.resultsHtml(s.results, s.max)}`,
+    peer: s => `<h1>Peer feedback</h1><p>People choose from a set list of comments, so nobody can write their own. You can see who has finished, but not what they chose.</p>${roster(s, p => `${p.feedback} of ${s.roster.filter(x => x.team === p.team).length - 1} sent`)}`,
+    debrief: s => `<h1>Compare people with their team</h1><p>First choices only, out of ${s.max}. Each dot is one person. Names are never shown, but in a small team people may guess.</p>${TBL.resultsHtml(s.results, s.max)}`,
     plan: () => '<h1>People are drafting their own task</h1><p>Drafts stay on their own devices. Ask for one or two volunteers to read theirs out.</p>',
     end: s => `<h1>Session finished</h1><p>People can still read their results and feedback until you delete the session.</p>${TBL.resultsHtml(s.results, s.max)}${trouble(s)}`,
     card: s => TBL.cardHtml(s.card)
@@ -146,8 +153,15 @@
   function show(s) {
     S = s; const nt = s.plan.filter(x => x.k === 'task').length, next = s.plan[s.step + 1];
     $('#where').textContent = TBL.stepName(s, nt); $('#who').textContent = `${s.code} · ${plural(s.people, 'person', 'people')}`;
-    TBL.draw(tools, `${s.endsAt ? '<button class="btn btn-sm btn-ghost" data-do="extend">Add 1 minute</button>' : ''}${TBL.demo ? '' : `<a class="btn btn-sm btn-ghost" href="screen.html#${s.code}" target="_blank" rel="noopener">Room screen</a>`}<button class="btn btn-sm btn-ghost" data-do="back"${s.step ? '' : ' disabled'}>Back</button>${next ? `<button class="btn btn-sm btn-light" data-do="next">Next: ${esc(TBL.stepName(next, nt))}</button>` : '<button class="btn btn-sm btn-light" data-do="home">Close</button>'}`);
+    TBL.draw(tools, `${s.endsAt ? '<button class="btn btn-sm btn-ghost" data-do="extend">Add 1 minute</button>' : ''}${TBL.demo ? '' : '<button class="btn btn-sm btn-ghost" data-do="screen">Room screen</button>'}<button class="btn btn-sm btn-ghost" data-do="back"${s.step ? '' : ' disabled'}>Back</button>${next ? `<button class="btn btn-sm btn-light" data-do="next">Next: ${esc(TBL.stepName(next, nt))}</button>` : '<button class="btn btn-sm btn-light" data-do="home">Close</button>'}`);
     TBL.draw(app, `<div class="wide host"><ol class="steps">${s.plan.map((x, i) => `<li class="${x.k === 'card' ? 'sub' : ''}${i === s.step ? ' now' : ''}"${i === s.step ? ' aria-current="step"' : ''}>${esc(TBL.stepName(x, nt))}</li>`).join('')}</ol><div>${(V[s.k] || (() => ''))(s)}${s.notes ? `<details id="notes" style="margin-top:2rem"><summary>Your notes</summary><p style="white-space:pre-wrap">${esc(s.notes)}</p></details>` : ''}${s.k === 'end' ? '' : '<p style="margin-top:2.5rem"><button class="btn btn-sm" data-do="home">Leave this page</button> <span class="muted">The session keeps running and you can reopen it.</span></p>'}</div></div>`);
+  }
+  /* The room screen needs no passphrase, so anyone can project it from any computer. */
+  function shareScreen() {
+    const url = new URL('screen.html#' + S.code, location.href.split('#')[0]).href, d = document.createElement('dialog');
+    d.innerHTML = `<h2>Room screen</h2><p>Open this link on whichever computer is connected to the projector. It needs no passphrase, can’t control the session, and never shows answers early.</p><p class="link-box">${esc(url)}</p><div class="row"><button class="btn btn-solid" data-x="copy">Copy link</button><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Open it here</a><button class="btn" data-x="close">Close</button></div><p class="muted" style="margin:1rem 0 0">Typing it in? Go to <strong>${esc(url.split('#')[0].replace(/^https?:\/\//, ''))}</strong> and enter the code <strong>${esc(S.code)}</strong>.</p>`;
+    document.body.append(d); d.showModal(); d.onclose = () => d.remove();
+    d.onclick = async e => { const x = e.target.dataset.x; if (x === 'copy') { let ok = false; try { await navigator.clipboard.writeText(url); ok = true; } catch { /* blocked */ } e.target.textContent = ok ? 'Copied' : 'Select the link above to copy it'; } if (x === 'close') d.close(); };
   }
   const go = async (to) => { const from = S.step; if (await doing('go', { step: to, from })) scrollTo(0, 0); };
 
@@ -177,7 +191,11 @@
     addopt: b => { A[b.dataset.l][+b.dataset.i].options.push(''); restructure(); },
     rmopt: b => { const q = A[b.dataset.l][+b.dataset.i], j = +b.dataset.j; q.options.splice(j, 1); if (q.correct > j || q.correct >= q.options.length) q.correct = Math.max(0, q.correct - 1); restructure(); },
     next: () => { if (S.k === 'lobby' && !S.teams && S.people) TBL.toast('Teams formed automatically'); return go(S.step + 1); }, back: () => go(S.step - 1), extend: () => doing('extend'),
-    teams: async () => { const el = $('#nTeams'), n = +el.value; if (S.teams && !await ask('Mix the teams again?', 'Everyone may move to a different team.', 'Mix again')) return; delete el.dataset.dirty; doing('teams', { n }); },
+    teams: async () => { const el = $('#nTeams'), n = +el.value; if (S.teams && !await ask('Mix the teams again?', 'Everyone may move to a different team.', 'Mix again')) return; delete el.dataset.dirty; if (await doing('teams', { n })) { mode = null; P.now(); } },
+    tables: async () => { const el = $('#nTables'), n = +el.value; if (S.teams && !S.tables && !await ask('Use tables instead?', 'The teams you have now will be cleared, and everyone will choose their table.', 'Use tables')) return; delete el.dataset.dirty; if (await doing('tables', { n })) { mode = null; P.now(); } },
+    mode: b => { mode = b.dataset.m; show(S); },
+    rotate: async () => { if (await doing('rotate')) TBL.toast('Swapped in every team'); },
+    screen: () => shareScreen(),
     kick: async b => { if (await ask(`Remove ${b.dataset.name}?`, 'Their answers will be deleted. They can join again with the code.', 'Remove')) doing('remove', { person: b.dataset.id }); },
     decide: b => doing('decide', { team: +b.dataset.t, q: +b.dataset.q, status: b.dataset.s })
   };
@@ -187,7 +205,8 @@
     busy = true; try { await D[b.dataset.do](b); } catch (x) { say(x); } finally { busy = false; }
   });
   $('#where').addEventListener('click', e => { e.preventDefault(); if (!live) D.home(); });
-  document.addEventListener('change', e => { if (e.target.dataset.move) { delete e.target.dataset.dirty; doing('move', { person: e.target.dataset.move, team: +e.target.value }); } });
+  document.addEventListener('change', e => { if (e.target.dataset.speaker && e.target.value) { delete e.target.dataset.dirty; doing('speaker', { team: +e.target.dataset.speaker, person: e.target.value }); }
+    if (e.target.dataset.move && e.target.value) { delete e.target.dataset.dirty; doing('move', { person: e.target.dataset.move, team: +e.target.value }); } });
 })();
 </script>
 </body>
