@@ -115,17 +115,21 @@ end $$;
 
 create or replace function tbl.build_steps(c jsonb) returns jsonb
 language plpgsql set search_path = '' as $$
-declare s jsonb := '[{"k":"lobby"}]'; i int; k text;
+declare s jsonb := '[{"k":"lobby"}]'; i int; k text; skip jsonb := coalesce(c->'skip', '[]');
 begin
   foreach k in array array['quiz','team','appeals','clarify'] loop
+    continue when skip ? k;
     s := s || jsonb_build_array(jsonb_build_object('k', k), jsonb_build_object('k', 'card', 'of', k));
   end loop;
-  if jsonb_array_length(coalesce(c->'match', '[]')) > 0 then s := s || '[{"k":"match"}]'; end if;
+  if jsonb_array_length(coalesce(c->'match', '[]')) > 0 and not skip ? 'match' then s := s || '[{"k":"match"}]'; end if;
   for i in 0 .. jsonb_array_length(coalesce(c->'tasks', '[]')) - 1 loop
     s := s || jsonb_build_array(jsonb_build_object('k', 'task', 'i', i), jsonb_build_object('k', 'reveal', 'i', i));
   end loop;
   if jsonb_array_length(coalesce(c->'tasks', '[]')) > 0 then s := s || '[{"k":"card","of":"task"}]'; end if;
-  return s || '[{"k":"peer"},{"k":"card","of":"peer"},{"k":"debrief"},{"k":"card","of":"debrief"},{"k":"plan"},{"k":"end"}]';
+  if not skip ? 'peer' then s := s || '[{"k":"peer"},{"k":"card","of":"peer"}]'; end if;
+  s := s || '[{"k":"debrief"},{"k":"card","of":"debrief"}]';
+  if not skip ? 'plan' then s := s || '[{"k":"plan"}]'; end if;
+  return s || '[{"k":"end"}]';
 end $$;
 
 create or replace function tbl.form_teams(sid uuid, n int) returns void
@@ -182,7 +186,7 @@ declare
   st jsonb := s.steps->s.step; k text := s.steps->s.step->>'k'; c jsonb := s.content; r jsonb;
 begin
   r := jsonb_build_object('title', s.title, 'code', s.code, 'step', s.step, 'k', k, 'of', st->>'of', 'i', (st->>'i')::int,
-    'steps', jsonb_array_length(s.steps), 'endsAt', s.ends_at, 'teams', s.teams,
+    'steps', jsonb_array_length(s.steps), 'tasks', jsonb_array_length(c->'tasks'), 'endsAt', s.ends_at, 'teams', s.teams,
     'people', (select count(*) from tbl.participants where session_id = s.id));
   if k = 'lobby' then
     r := r || jsonb_build_object('names', (select coalesce(jsonb_agg(jsonb_build_object('name', name, 'team', team) order by team, joined_at), '[]') from tbl.participants where session_id = s.id));
@@ -196,7 +200,7 @@ begin
       r := r || jsonb_build_object('progress', (select coalesce(jsonb_agg((select count(*) from tbl.attempts x where x.session_id = s.id and x.team = g and x.correct) order by g), '[]') from generate_series(1, s.teams) g));
     end if;
   elsif k = 'appeals' then
-    r := r || jsonb_build_object('questions', c->'questions', 'appealCount', (select count(*) from tbl.appeals where session_id = s.id));
+    r := r || jsonb_build_object('questions', c->'questions', 'source', c->'source', 'appealCount', (select count(*) from tbl.appeals where session_id = s.id));
   elsif k = 'clarify' then
     r := r || jsonb_build_object('questions', c->'questions', 'trouble', tbl.trouble(s));
   elsif k = 'match' then
@@ -441,7 +445,7 @@ begin
     if i > 0 and s.teams = 0 then
       select count(*) into n from tbl.participants where session_id = s.id;
       if n = 0 then raise exception 'Nobody has joined yet.'; end if;
-      perform tbl.form_teams(s.id, greatest(1, round(n / 6.0)::int));
+      perform tbl.form_teams(s.id, greatest(case when n >= 4 then 2 else 1 end, round(n / 6.0)::int));
     end if;
     k := s.steps->i->>'k';
     mins := (s.content->'minutes'->>k)::numeric;

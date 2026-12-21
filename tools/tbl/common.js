@@ -100,7 +100,7 @@ const TBL = (() => {
     lobby: 'Join', quiz: 'Individual quiz', team: 'Team quiz', appeals: 'Appeals', clarify: 'Clarification', match: 'Step back',
     task: 'Application task', reveal: 'Reveal', peer: 'Peer feedback', debrief: 'Debrief', plan: 'Plan your own', end: 'Finish', card: 'What just happened?'
   };
-  const stepName = (st, tasks = 2) => st.k === 'card' ? 'What just happened?' : (st.k === 'task' || st.k === 'reveal') && tasks > 1 ? `${STEP[st.k]} ${st.i + 1}` : STEP[st.k];
+  const stepName = (st, tasks = st.tasks) => st.k === 'card' ? 'What just happened?' : (st.k === 'task' || st.k === 'reveal') && tasks > 1 ? `${STEP[st.k]} ${st.i + 1}` : STEP[st.k];
 
   const cardHtml = c => `<p class="eyebrow">What just happened?</p><h1>${esc(c?.title)}</h1><p class="card-body">${esc(c?.body)}</p>${c?.why ? `<p class="card-why"><strong>Why it works.</strong> ${esc(c.why)}</p>` : ''}`;
 

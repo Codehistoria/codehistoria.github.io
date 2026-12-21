@@ -71,7 +71,7 @@
     A = { ...T, ...c, minutes: { ...T.minutes, ...c.minutes }, cards: { ...T.cards, ...c.cards } };
     drawEditor();
   }
-  const total = () => { const m = A.minutes, n = A.tasks.length, cards = 6 + (n ? 1 : 0); return PHASES.reduce((t, [k]) => t + (+m[k] || 0) * (k === 'task' || k === 'reveal' ? n : k === 'card' ? cards : k === 'match' && !A.match.length ? 0 : 1), 0); };
+  const total = () => { const m = A.minutes, n = A.tasks.length, off = k => A.skip.includes(k), cards = 6 + (n ? 1 : 0) - ['appeals', 'peer'].filter(off).length; return PHASES.reduce((t, [k]) => t + (off(k) ? 0 : 1) * (+m[k] || 0) * (k === 'task' || k === 'reveal' ? n : k === 'card' ? cards : k === 'match' && !A.match.length ? 0 : 1), 0); };
   const field = (path, label, val, big, id = 'f_' + path.replace(/\W/g, '_')) => `<label for="${id}">${label}</label>${big ? `<textarea id="${id}" data-p="${path}">${esc(val)}</textarea>` : `<input type="text" id="${id}" data-p="${path}" value="${esc(val)}">`}`;
   function item(list, q, i, kind) {
     const p = `${list}.${i}`, quiz = list === 'questions';
@@ -85,10 +85,11 @@
   function drawEditor() {
     const cardName = { quiz: 'After the individual quiz', team: 'After the team quiz', appeals: 'After appeals', clarify: 'After the clarification', task: 'After the tasks', peer: 'After peer feedback', debrief: 'After the debrief' };
     TBL.draw(app, `<div class="narrow" style="max-width:50rem"><h1>Edit activity</h1><p>Changes affect sessions you start after saving. A session that is already running keeps its own copy.</p>
-      ${field('title', 'Title, shown to everyone', A.title)}${field('notes', 'Notes for you, shown only on your page during the session', A.notes, true)}
+      ${field('title', 'Title, shown to everyone', A.title)}${field('notes', 'Notes for you, shown only on your page during the session', A.notes, true)}${field('source', 'What the quiz is about, for appeals: “give evidence from…”', A.source)}
       <h2 style="margin-top:2.2rem">Quiz questions</h2><p class="muted">Used for both the individual and the team quiz.</p>${A.questions.map((q, i) => item('questions', q, i, 'Question')).join('')}<button class="btn" data-do="add" data-l="questions">Add question</button>
       <h2 style="margin-top:2.2rem">Team tasks</h2><p class="muted">Use problems where good teams could disagree.</p>${A.tasks.map((q, i) => item('tasks', q, i, 'Task')).join('')}<button class="btn" data-do="add" data-l="tasks">Add task</button>
       <details id="d_time" style="margin-top:2rem"><summary>Timings: ${total()} minutes in total</summary><p class="muted">Use 0 for no timer. When time runs out nothing closes until you move on.</p><div class="two">${PHASES.map(([k, l]) => `<div><label for="t_${k}">${l}</label><input type="number" id="t_${k}" min="0" max="180" step="1" data-min="${k}" value="${+A.minutes[k] || 0}"></div>`).join('')}</div></details>
+      <details id="d_skip"><summary>Steps to include</summary><p class="muted">Leave some out for a shorter session. The two quizzes, clarification, tasks and debrief always run.</p>${[['appeals', 'Appeals'], ['match', 'Step back: match the technique'], ['peer', 'Peer feedback'], ['plan', 'Plan your own']].map(([k, l]) => `<label class="check"><input type="checkbox" data-skip="${k}"${A.skip.includes(k) ? '' : ' checked'}> ${l}</label>`).join('')}</details>
       <details id="d_bg"><summary>Joining questions, used to mix teams</summary>${A.background.map((q, i) => item('background', q, i, 'Joining question')).join('')}${A.background.length < 3 ? '<button class="btn" data-do="add" data-l="background">Add joining question</button>' : ''}</details>
       <details id="d_cards"><summary>“What just happened?” cards</summary>${Object.keys(cardName).map(k => `<section class="edit-q"><h3>${cardName[k]}</h3>${field(`cards.${k}.title`, 'Heading', A.cards[k].title)}${field(`cards.${k}.body`, 'Text', A.cards[k].body, true)}${field(`cards.${k}.why`, 'Why it works', A.cards[k].why, true)}</section>`).join('')}</details>
       <details id="d_match"><summary>Step back: match the technique</summary>${A.match.map((m, i) => `<section class="edit-q"><header><h3>Pair ${i + 1}</h3><button class="x" data-do="rm" data-l="match" data-i="${i}" aria-label="Delete pair ${i + 1}">×</button></header>${field(`match.${i}.did`, 'What they did', m.did)}${field(`match.${i}.term`, 'Its name', m.term)}</section>`).join('')}<button class="btn" data-do="add" data-l="match">Add pair</button></details>
@@ -100,6 +101,7 @@
     if (!A) return; const t = e.target;
     if (t.dataset.p) { const [o, k] = at(t.dataset.p); o[k] = t.value; dirty = true; }
     if (t.dataset.ok) { A.questions[+t.dataset.ok].correct = +t.value; dirty = true; }
+    if (t.dataset.skip) { A.skip = A.skip.filter(k => k !== t.dataset.skip); if (!t.checked) A.skip.push(t.dataset.skip); dirty = true; $('#d_time summary').textContent = `Timings: ${total()} minutes in total`; }
     if (t.dataset.min) { A.minutes[t.dataset.min] = Math.max(0, +t.value || 0); dirty = true; $('#d_time summary').textContent = `Timings: ${total()} minutes in total`; }
   });
   /* Structure changed: draw from the data, not from what the old boxes held. */
@@ -124,8 +126,8 @@
   }
   const trouble = s => `<div class="scroll"><table><tr><th>Question</th><th>People right</th><th>Teams right first time</th></tr>${TBL.hardest(s.trouble).map(t => `<tr><td>${t.q + 1}. ${esc(s.allQuestions[t.q].text)}<br><span class="muted">${esc(s.allQuestions[t.q].options[s.allQuestions[t.q].correct])}</span></td><td class="n">${t.people ? `${t.peopleRight} of ${t.people}` : '–'}</td><td class="n">${t.teams ? `${t.teamsRight} of ${t.teams}` : '–'}</td></tr>`).join('')}</table></div>`;
   const V = {
-    lobby: s => { const n = s.teams || Math.max(1, Math.round(s.people / 6)); return `<h1>${plural(s.people, 'person', 'people')} joined</h1><p>Code <strong>${s.code}</strong>. Open the room screen on the projector so people can scan it.</p>
-      <div class="panel"><div class="row"><label for="nTeams" style="margin:0">Number of teams</label><input type="number" id="nTeams" min="1" value="${n}" style="width:5.5rem"><button class="btn${s.teams ? '' : ' btn-solid'}" data-do="teams">${s.teams ? 'Mix again' : 'Form teams'}</button></div><p class="muted" style="margin-top:.7rem">Five to seven people is a good size. Teams are balanced using the joining questions, and you can move anyone.</p></div>${roster(s)}`; },
+    lobby: s => { const n = s.teams || Math.max(s.people >= 4 ? 2 : 1, Math.round(s.people / 6)); return `<h1>${plural(s.people, 'person', 'people')} joined</h1><p>Code <strong>${s.code}</strong>. Open the room screen on the projector so people can scan it.</p>
+      <div class="panel"><div class="row"><label for="nTeams" style="margin:0">Number of teams</label><input type="number" id="nTeams" min="1" value="${n}" style="width:5.5rem"><button class="btn${s.teams ? '' : ' btn-solid'}" data-do="teams">${s.teams ? 'Mix again' : 'Form teams'}</button></div><p class="muted" style="margin-top:.7rem">Five to seven people is a good size, but any split works for a small group. Teams are balanced using the joining questions, and you can move anyone.</p></div>${roster(s)}`; },
     quiz: s => `<h1>${s.done} of ${s.people} handed in</h1><p>Keep the room quiet. Move on when nearly everyone has finished.</p>${roster(s, p => p.quizDone ? 'done' : `${p.answered} of ${s.questions.length}`)}`,
     team: s => `<h1>Teams are scratching</h1><p>Walk round and listen. Encourage teams to hear every view before they commit.</p>${s.progress.map((n, i) => `<div class="bar-row"><span>Team ${i + 1}</span><div class="bar"><i class="team" style="width:${100 * n / s.questions.length}%"></i></div><b>${n}/${s.questions.length}</b></div>`).join('')}<h2 style="margin-top:2rem">How it is going</h2>${trouble(s)}<h2 style="margin-top:2rem">Teams</h2>${roster(s)}`,
     appeals: s => `<h1>${s.allAppeals.length ? plural(s.allAppeals.length, 'appeal') : 'No appeals yet'}</h1><p>Accept an appeal if the argument and evidence hold up. That team then gets full points for the question.</p>${appeals(s)}`,

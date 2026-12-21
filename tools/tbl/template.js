@@ -3,6 +3,8 @@
 window.TBL_TEMPLATE = {
   title: 'New activity',
   notes: '',
+  source: 'the previous session',
+  skip: [],
   background: [
     { text: 'How long have you been teaching?', options: ['Less than 3 years', '3 to 10 years', 'More than 10 years'] },
     { text: 'How often do you use AI tools in your work?', options: ['Rarely or never', 'Now and then', 'Most weeks'] }

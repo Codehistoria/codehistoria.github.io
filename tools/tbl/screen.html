@@ -35,7 +35,7 @@
     },
     quiz: s => `<h1>On your own</h1><p>Answer every question by yourself, then hand in. No results yet.</p>${meters([[`${s.done} of ${s.people}`, 'handed in'], [s.questions.length, 'questions']])}`,
     team: s => `<h1>Now as a team</h1><p>Agree on one answer, then scratch it. First try scores 4 points, then 2, then 1.</p>${meters(s.progress.map((n, i) => [`${n}/${s.questions.length}`, `Team ${i + 1}`]))}`,
-    appeals: s => `<h1>Appeals are open</h1><p>Think a question was unfair, or your answer was also right? Write an argument and give evidence from the previous session.</p>${meters([[s.appealCount, s.appealCount === 1 ? 'appeal sent' : 'appeals sent']])}`,
+    appeals: s => `<h1>Appeals are open</h1><p>Think a question was unfair, or your answer was also right? Write an argument and give evidence from ${esc(s.source || 'the previous session')}.</p>${meters([[s.appealCount, s.appealCount === 1 ? 'appeal sent' : 'appeals sent']])}`,
     clarify: s => { const top = TBL.hardest(s.trouble).slice(0, 3); return `<h1>What the room found hardest</h1><div class="tops">${top.map(t => { const q = s.questions[t.q]; return `<section class="q"><h2>${t.q + 1}. ${esc(q.text)}</h2><p class="muted">${t.peopleRight} of ${plural(t.people, 'person', 'people')} and ${t.teamsRight} of ${plural(t.teams, 'team')} got it first time</p><div class="choice fixed right"><span class="let">${letter(q.correct)}</span><span>${esc(q.options[q.correct])}</span></div>${q.explain ? `<p class="explain">${esc(q.explain)}</p>` : ''}</section>`; }).join('')}</div>`; },
     match: s => `<h1>Name what you just did</h1><p>Match each of these to its name on your own device.</p><ul>${s.match.map(m => `<li>${esc(m.did)}</li>`).join('')}</ul>`,
     task: s => `<h2>${esc(s.task.text)}</h2>${s.task.options.map((o, j) => `<div class="choice fixed"><span class="let">${letter(j)}</span><span>${esc(o)}</span></div>`).join('')}<p class="muted">${s.voted} of ${plural(s.teams, 'team')} ready</p>`,
@@ -43,7 +43,7 @@
     peer: () => '<h1>One thing to keep, one thing to ask for</h1><p>Write to each of your teammates on your own device. They will see your words, not your name.</p>',
     debrief: s => `<h1>Did the team beat its best person?</h1><p class="muted">First choices only, out of ${s.max}</p>${TBL.resultsHtml(s.results, s.max)}`,
     plan: () => '<h1>Plan one for your own teaching</h1><p>Draft one task with a significant problem, the same problem for every team, one specific choice, and simultaneous reporting.</p>',
-    end: s => `<h1>That was Team Based Learning</h1><p>You prepared, answered alone, answered together, argued, chose, and reflected.</p>`,
+    end: s => `<h1>That was Team Based Learning</h1><p>You prepared, answered alone, answered together, and defended a choice.</p>`,
     card: s => TBL.cardHtml(s.card)
   };
   let P;

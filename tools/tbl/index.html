@@ -89,7 +89,7 @@
     },
     appeals: s => {
       const ap = s.appeals || [];
-      return `<h1>Think a question was unfair?</h1><p>Your team can appeal in writing. Give an argument and evidence from the previous session. An accepted appeal earns your team full points for that question.</p>${speakNote(s, 'write the appeal')}
+      return `<h1>Think a question was unfair?</h1><p>Your team can appeal in writing. Give an argument and evidence from ${esc(s.source || 'the previous session')}. An accepted appeal earns your team full points for that question.</p>${speakNote(s, 'write the appeal')}
         ${ap.map(a => `<section class="panel"><h3>Question ${a.q + 1}: ${{ pending: 'waiting for a decision', accepted: 'accepted', declined: 'declined' }[a.status]}</h3><p>${esc(a.argument)}</p><p class="muted">Evidence: ${esc(a.evidence)}</p></section>`).join('')}
         ${speaking(s) ? `<form class="panel" id="appealForm"><h2>Write an appeal</h2><label for="apQ">Question</label><select id="apQ"><option value="">Choose one</option>${s.questions.map((q, i) => `<option value="${i}">${i + 1}. ${esc(q.text.slice(0, 80))}</option>`).join('')}</select>
           <label for="apA">Our argument</label><textarea id="apA" maxlength="1000"></textarea><label for="apE">Our evidence</label><textarea id="apE" maxlength="1000"></textarea><p style="margin-top:1rem"><button class="btn btn-solid">Send appeal</button></p></form>` : ''}
@@ -112,7 +112,7 @@
     plan: s => `<h1>Plan one for your own teaching</h1><p>Draft a task that follows the 4S design. It stays on this device, so copy it before you leave.</p>
       ${[['problem', 'Significant problem', 'What real decision would your students care about?'], ['options', 'Specific choice', 'What three or four defensible options will they choose between?'], ['same', 'Same problem', 'What does every team need in front of them?'], ['report', 'Simultaneous reporting', 'How will all the teams show their choice at once?']].map(([k, l, h]) => `<label for="pl_${k}">${l}</label><p class="muted" style="margin:0 0 .4rem">${h}</p><textarea id="pl_${k}" data-plan="${k}">${esc(plan[k] || '')}</textarea>`).join('')}
       <p style="margin-top:1rem"><button class="btn btn-solid" data-act="copyplan">Copy my plan</button></p>${received(s)}`,
-    end: s => `<h1>Thank you, ${esc(s.name)}</h1><p>That was one full cycle of Team Based Learning.</p>${TBL.resultsHtml(s.results, s.max, s.team)}<p><button class="btn" data-act="copyplan">Copy my plan</button></p>${received(s)}`,
+    end: s => `<h1>Thank you, ${esc(s.name)}</h1><p>That was one full cycle of Team Based Learning.</p>${TBL.resultsHtml(s.results, s.max, s.team)}${Object.values(plan).some(v => v) ? '<p><button class="btn" data-act="copyplan">Copy my plan</button></p>' : ''}${received(s)}`,
     card: s => TBL.cardHtml(s.card)
   };
   const received = s => s.received && s.received.length ? `<h2>From your teammates</h2>${s.received.map(r => `<div class="panel"><p><strong>Appreciated:</strong> ${esc(r.appreciate)}</p><p><strong>Request:</strong> ${esc(r.request)}</p></div>`).join('')}` : '';
