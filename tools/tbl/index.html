@@ -19,7 +19,7 @@
 /* What each person sees on their own phone or laptop. */
 (() => {
   const { $, esc, letter, plural } = TBL, app = $('#app');
-  let token = TBL.store.get('token'), S = null, P = null, room = null, busy = false, matchPick = {}, picked = {};
+  let token = TBL.store.get('token'), S = null, P = null, room = null, busy = false, matchPick = {}, picked = {}, appealQ = null, appealC = null;
   let plan = {}; try { plan = JSON.parse(TBL.store.get('plan') || '{}'); } catch { /* start fresh */ }
   if (!TBL.ready) { app.innerHTML = TBL.setupNote; return; }
 
@@ -90,9 +90,10 @@
     },
     appeals: s => {
       const ap = s.appeals || [];
-      return `<h1>Think a question was unfair?</h1><p>Your team can appeal in writing. Give an argument and evidence from ${esc(s.source || 'the previous session')}. An accepted appeal earns your team full points for that question.</p>${speakNote(s, 'write the appeal')}
-        ${ap.map(a => `<section class="panel"><h3>Question ${a.q + 1}: ${{ pending: 'waiting for a decision', accepted: 'accepted', declined: 'declined' }[a.status]}</h3><p>${esc(a.argument)}</p><p class="muted">Evidence: ${esc(a.evidence)}</p></section>`).join('')}
-        ${speaking(s) ? `<form class="panel" id="appealForm"><h2>Write an appeal</h2><label for="apQ">Question</label><select id="apQ"><option value="">Choose one</option>${s.questions.map((q, i) => `<option value="${i}">${i + 1}. ${esc(q.text.slice(0, 80))}</option>`).join('')}</select>
+      return `<h1>Think a question was unfair?</h1><p>Your team can appeal in writing. Choose the answer you think should be accepted, then give an argument and evidence from ${esc(s.source || 'the previous session')}. An accepted appeal earns your team full points for that question.</p>${speakNote(s, 'write the appeal')}
+        ${ap.map(a => `<section class="panel"><h3>Question ${a.q + 1}: ${{ pending: 'waiting for a decision', accepted: 'accepted', declined: 'declined' }[a.status]}</h3>${a.choice == null ? '' : `<p>Answer to accept: <strong>${letter(a.choice)}. ${esc(s.questions[a.q].options[a.choice])}</strong></p>`}<p>${esc(a.argument)}</p><p class="muted">Evidence: ${esc(a.evidence)}</p></section>`).join('')}
+        ${speaking(s) ? `<form class="panel" id="appealForm"><h2>Write an appeal</h2><label for="apQ">Question</label><select id="apQ"><option value="">Choose one</option>${s.questions.map((q, i) => `<option value="${i}"${appealQ === i ? ' selected' : ''}>${i + 1}. ${esc(q.text.slice(0, 80))}</option>`).join('')}</select>
+          ${appealQ == null ? '' : `<fieldset class="picks" style="margin-top:1rem"><legend>Which answer should be accepted?</legend>${s.questions[appealQ].options.map((o, j) => j === s.questions[appealQ].correct ? '' : `<label class="check"><input type="radio" name="apC" id="apC${j}" value="${j}"${appealC === j ? ' checked' : ''}> <span>${letter(j)}. ${esc(o)}</span></label>`).join('')}<p class="muted" style="margin:.3rem 0 0">Answer ${letter(s.questions[appealQ].correct)} is already marked as right.</p></fieldset>`}
           <label for="apA">Our argument</label><textarea id="apA" maxlength="1000"></textarea><label for="apE">Our evidence</label><textarea id="apE" maxlength="1000"></textarea><p style="margin-top:1rem"><button class="btn btn-solid">Send appeal</button></p></form>` : ''}
         <details id="keyed"><summary>See the answers</summary>${s.questions.map((q, i) => answered(s, q, i)).join('')}</details>`;
     },
@@ -143,13 +144,15 @@
   });
   app.addEventListener('submit', async e => {
     const f = e.target;
-    if (f.id === 'appealForm') { e.preventDefault(); if ($('#apQ').value === '') return TBL.toast('Choose a question to appeal.');
-      if (await act('appeal', { q: +$('#apQ').value, argument: $('#apA').value, evidence: $('#apE').value })) { ['apQ', 'apA', 'apE'].forEach(i => { const el = document.getElementById(i); if (el) { el.value = ''; delete el.dataset.dirty; } }); TBL.toast('Appeal sent'); } }
+    if (f.id === 'appealForm') { e.preventDefault(); if (appealQ == null) return TBL.toast('Choose a question to appeal.'); if (appealC == null) return TBL.toast('Choose the answer you want accepted.');
+      if (await act('appeal', { q: appealQ, choice: appealC, argument: $('#apA').value, evidence: $('#apE').value })) { ['apQ', 'apA', 'apE'].forEach(i => { const el = document.getElementById(i); if (el) { el.value = ''; delete el.dataset.dirty; } }); appealQ = appealC = null; redraw(); TBL.toast('Appeal sent'); } }
     if (f.dataset.peer) { e.preventDefault(); const got = w => [...f.querySelectorAll(`[name=${w}]:checked`)].map(c => +c.value); if (!got('appreciate').length || !got('request').length) return TBL.toast('Choose at least one of each.'); if (await act('peer', { to: f.dataset.peer, appreciate: got('appreciate'), request: got('request') })) TBL.toast('Feedback saved'); }
   });
   app.addEventListener('change', async e => {
     const t = e.target, f = t.closest('[data-peer]');
     if (f) { const on = [...f.querySelectorAll(`[name=${t.name}]:checked`)]; if (on.length > 3) { t.checked = false; TBL.toast('Choose up to three.'); } picked[f.dataset.peer + t.name] = [...f.querySelectorAll(`[name=${t.name}]:checked`)].map(c => +c.value); }
+    if (t.id === 'apQ') { appealQ = t.value === '' ? null : +t.value; appealC = null; delete t.dataset.dirty; redraw(); }
+    if (t.name === 'apC') appealC = +t.value;
     if ('hand' in t.dataset && t.value) { const to = t.value; delete t.dataset.dirty; if (await act('hand_over', { to })) TBL.toast('Swapped'); }
   });
   app.addEventListener('change', e => { if (e.target.dataset.match) { matchPick[e.target.dataset.match] = e.target.value; redraw(); } });

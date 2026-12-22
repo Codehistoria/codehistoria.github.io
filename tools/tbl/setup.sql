@@ -78,6 +78,7 @@ create table if not exists tbl.appeals (
   status text not null default 'pending' check (status in ('pending','accepted','declined')),
   primary key (session_id, team, q)
 );
+alter table tbl.appeals add column if not exists choice int;  -- the answer the team wants accepted
 create table if not exists tbl.votes (          -- application tasks
   session_id uuid not null references tbl.sessions on delete cascade,
   team int not null,
@@ -302,7 +303,7 @@ begin
       from tbl.attempts where session_id = s.id and team = p.team));
   end if;
   if k in ('appeals', 'clarify') then
-    r := r || jsonb_build_object('appeals', (select coalesce(jsonb_agg(jsonb_build_object('q', q, 'argument', argument, 'evidence', evidence, 'status', status) order by q), '[]')
+    r := r || jsonb_build_object('appeals', (select coalesce(jsonb_agg(jsonb_build_object('q', q, 'choice', choice, 'argument', argument, 'evidence', evidence, 'status', status) order by q), '[]')
       from tbl.appeals where session_id = s.id and team = p.team));
   end if;
   if k = 'task' then
@@ -377,10 +378,12 @@ begin
     elsif p_action = 'appeal' then
       if k <> 'appeals' then raise exception 'Appeals have closed.'; end if;
       if qn is null or qn < 0 or qn >= jsonb_array_length(s.content->'questions') then raise exception 'Choose a question to appeal.'; end if;
+      if ch is null or ch < 0 or ch >= jsonb_array_length(s.content->'questions'->qn->'options') then raise exception 'Choose the answer you want accepted.'; end if;
+      if ch = (s.content->'questions'->qn->>'correct')::int then raise exception 'That answer is already marked as right. Choose a different one.'; end if;
       t1 := left(trim(p_args->>'argument'), 1000); t2 := left(trim(p_args->>'evidence'), 1000);
       if coalesce(t1, '') = '' or coalesce(t2, '') = '' then raise exception 'An appeal needs both an argument and evidence.'; end if;
-      insert into tbl.appeals (session_id, team, q, argument, evidence) values (s.id, p.team, qn, t1, t2)
-      on conflict (session_id, team, q) do update set argument = excluded.argument, evidence = excluded.evidence where tbl.appeals.status = 'pending';
+      insert into tbl.appeals (session_id, team, q, choice, argument, evidence) values (s.id, p.team, qn, ch, t1, t2)
+      on conflict (session_id, team, q) do update set choice = excluded.choice, argument = excluded.argument, evidence = excluded.evidence where tbl.appeals.status = 'pending';
       if not found then raise exception 'That appeal has already been decided.'; end if;
     else
       if k <> 'task' then raise exception 'Choices are locked for this task.'; end if;
@@ -479,7 +482,7 @@ begin
           'answered', (select count(*) from tbl.answers a where a.participant_id = p.id),
           'feedback', (select count(*) from tbl.peer f where f.from_id = p.id),
           'speaker', exists (select 1 from tbl.speakers v where v.participant_id = p.id)) order by p.team, p.joined_at), '[]') from tbl.participants p where p.session_id = s.id),
-      'allAppeals', (select coalesce(jsonb_agg(jsonb_build_object('team', a.team, 'q', a.q, 'argument', a.argument, 'evidence', a.evidence, 'status', a.status) order by a.team, a.q), '[]') from tbl.appeals a where a.session_id = s.id),
+      'allAppeals', (select coalesce(jsonb_agg(jsonb_build_object('team', a.team, 'q', a.q, 'choice', a.choice, 'argument', a.argument, 'evidence', a.evidence, 'status', a.status) order by a.team, a.q), '[]') from tbl.appeals a where a.session_id = s.id),
       'liveVotes', case when k = 'task' then (select coalesce(jsonb_agg(jsonb_build_object('team', v.team, 'choice', v.choice, 'reason', v.reason) order by v.team), '[]') from tbl.votes v where v.session_id = s.id and v.task = (s.steps->s.step->>'i')::int) end);
 
   elsif p_action = 'go' then
