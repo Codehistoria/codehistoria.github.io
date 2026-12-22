@@ -8,13 +8,13 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Display&family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&family=Libre+Franklin:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css?v=3">
 </head>
 <body>
 <header class="bar-top"><div><span class="where" id="where">Team Based Learning</span><span class="who" id="who"></span><span data-clock hidden></span></div></header>
 <main id="app"></main>
 <script src="config.js"></script>
-<script src="common.js"></script>
+<script src="common.js?v=3"></script>
 <script>
 /* What each person sees on their own phone or laptop. */
 (() => {
@@ -93,7 +93,7 @@
       return `<h1>Think a question was unfair?</h1><p>Your team can appeal in writing. Choose the answer you think should be accepted, then give an argument and evidence from ${esc(s.source || 'the previous session')}. An accepted appeal earns your team full points for that question.</p>${speakNote(s, 'write the appeal')}
         ${ap.map(a => `<section class="panel"><h3>Question ${a.q + 1}: ${{ pending: 'waiting for a decision', accepted: 'accepted', declined: 'declined' }[a.status]}</h3>${a.choice == null ? '' : `<p>Answer to accept: <strong>${letter(a.choice)}. ${esc(s.questions[a.q].options[a.choice])}</strong></p>`}<p>${esc(a.argument)}</p><p class="muted">Evidence: ${esc(a.evidence)}</p></section>`).join('')}
         ${speaking(s) ? `<form class="panel" id="appealForm"><h2>Write an appeal</h2><label for="apQ">Question</label><select id="apQ"><option value="">Choose one</option>${s.questions.map((q, i) => `<option value="${i}"${appealQ === i ? ' selected' : ''}>${i + 1}. ${esc(q.text.slice(0, 80))}</option>`).join('')}</select>
-          ${appealQ == null ? '' : `<fieldset class="picks" style="margin-top:1rem"><legend>Which answer should be accepted?</legend>${s.questions[appealQ].options.map((o, j) => j === s.questions[appealQ].correct ? '' : `<label class="check"><input type="radio" name="apC" id="apC${j}" value="${j}"${appealC === j ? ' checked' : ''}> <span>${letter(j)}. ${esc(o)}</span></label>`).join('')}<p class="muted" style="margin:.3rem 0 0">Answer ${letter(s.questions[appealQ].correct)} is already marked as right.</p></fieldset>`}
+          <fieldset class="picks" style="margin-top:1rem"><legend>Which answer should be accepted?</legend>${appealQ == null ? '<p class="muted" style="margin:0">Choose a question above, and its answers will appear here.</p>' : `<p>${esc(s.questions[appealQ].text)}</p>${s.questions[appealQ].options.map((o, j) => j === s.questions[appealQ].correct ? '' : `<label class="check"><input type="radio" name="apC" id="apC${j}" value="${j}"${appealC === j ? ' checked' : ''}> <span>${letter(j)}. ${esc(o)}</span></label>`).join('')}<p class="muted" style="margin:.3rem 0 0">Answer ${letter(s.questions[appealQ].correct)} is already marked as right.</p>`}</fieldset>
           <label for="apA">Our argument</label><textarea id="apA" maxlength="1000"></textarea><label for="apE">Our evidence</label><textarea id="apE" maxlength="1000"></textarea><p style="margin-top:1rem"><button class="btn btn-solid">Send appeal</button></p></form>` : ''}
         <details id="keyed"><summary>See the answers</summary>${s.questions.map((q, i) => answered(s, q, i)).join('')}</details>`;
     },
