@@ -95,8 +95,14 @@ create table if not exists tbl.peer (
   primary key (from_id, to_id)
 );
 
+create table if not exists tbl.ready (         -- who is ready to move on from a step: a person's id, or 't' and a team number
+  session_id uuid not null references tbl.sessions on delete cascade,
+  step int not null,
+  who text not null,
+  primary key (session_id, step, who)
+);
 do $$ declare t text; begin
-  foreach t in array array['settings','activities','sessions','participants','speakers','answers','attempts','appeals','votes','peer'] loop
+  foreach t in array array['settings','activities','sessions','participants','speakers','answers','attempts','appeals','votes','peer','ready'] loop
     execute format('alter table tbl.%I enable row level security', t);
   end loop;
 end $$;
@@ -131,7 +137,9 @@ begin
   if not skip ? 'peer' then s := s || '[{"k":"peer"},{"k":"card","of":"peer"}]'; end if;
   s := s || '[{"k":"debrief"},{"k":"card","of":"debrief"}]';
   if not skip ? 'plan' then s := s || '[{"k":"plan"}]'; end if;
-  return s || '[{"k":"end"}]';
+  -- Without the "What just happened?" cards this is an ordinary session for students.
+  return (select jsonb_agg(x order by o) from jsonb_array_elements(s || '[{"k":"end"}]') with ordinality e(x, o)
+          where not (skip ? 'cards' and x->>'k' = 'card'));
 end $$;
 
 create or replace function tbl.form_teams(sid uuid, n int) returns void
@@ -210,9 +218,16 @@ declare
 begin
   -- Teams with somebody in them: an empty table is not a team.
   select coalesce(array_agg(distinct team order by team), '{}') into ids from tbl.participants where session_id = s.id and team is not null;
-  r := jsonb_build_object('title', s.title, 'code', s.code, 'step', s.step, 'k', k, 'of', st->>'of', 'i', (st->>'i')::int,
+  r := jsonb_build_object('v', 4, 'training', not (coalesce(c->'skip', '[]') ? 'cards'),
+    'readyTeams', (select coalesce(jsonb_agg(g order by g), '[]') from unnest(ids) g where exists (select 1 from tbl.ready y where y.session_id = s.id and y.step = s.step and y.who = 't' || g)),
+    'readyPeople', (select count(*) from tbl.participants p join tbl.ready y on y.session_id = p.session_id and y.step = s.step and y.who = p.id::text where p.session_id = s.id),
+    'title', s.title, 'code', s.code, 'step', s.step, 'k', k, 'of', st->>'of', 'i', (st->>'i')::int,
     'steps', jsonb_array_length(s.steps), 'tasks', jsonb_array_length(c->'tasks'), 'endsAt', s.ends_at, 'teams', s.teams, 'tables', s.tables, 'teamIds', to_jsonb(ids),
     'people', (select count(*) from tbl.participants where session_id = s.id));
+  if k in ('appeals', 'clarify') then
+    r := r || jsonb_build_object('accepted', (select coalesce(jsonb_agg(jsonb_build_object('team', team, 'q', q, 'choice', choice) order by q, team), '[]') from tbl.appeals where session_id = s.id and status = 'accepted'),
+      'appealsWaiting', (select count(*) from tbl.appeals where session_id = s.id and status = 'pending'));
+  end if;
   if k = 'lobby' then
     r := r || jsonb_build_object('names', (select coalesce(jsonb_agg(jsonb_build_object('name', name, 'team', team) order by team, joined_at), '[]') from tbl.participants where session_id = s.id));
   elsif k = 'card' then
@@ -292,6 +307,7 @@ begin
   r := tbl.room(s) - 'names';
   k := r->>'k';
   r := r || jsonb_build_object('now', clock_timestamp(), 'name', p.name, 'team', p.team, 'quizDone', p.quiz_done,
+    'ready', exists (select 1 from tbl.ready y where y.session_id = s.id and y.step = s.step and y.who in (p.id::text, 't' || p.team)),
     'mates', (select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name) order by x.joined_at), '[]')
               from tbl.participants x where x.session_id = s.id and x.team = p.team and x.id <> p.id),
     'speaker', (select jsonb_build_object('id', x.id, 'name', x.name, 'me', x.id = p.id) from tbl.speakers v join tbl.participants x on x.id = v.participant_id where v.session_id = s.id and v.team = p.team));
@@ -349,6 +365,21 @@ begin
   elsif p_action = 'speak' then
     if p.team is null then raise exception 'Teams have not been formed yet.'; end if;
     update tbl.speakers set participant_id = p.id where session_id = s.id and team = p.team;
+
+  elsif p_action = 'quiz_reopen' then
+    if k <> 'quiz' or exists (select 1 from tbl.attempts where session_id = s.id) then raise exception 'The individual quiz has closed.'; end if;
+    update tbl.participants set quiz_done = false where id = p.id;
+
+  elsif p_action = 'ready' then
+    if k in ('team', 'appeals', 'task') then
+      if not exists (select 1 from tbl.speakers where session_id = s.id and team = p.team and participant_id = p.id) then raise exception 'Another device is answering for your team now.'; end if;
+      if k = 'team' and (select count(*) from tbl.attempts where session_id = s.id and team = p.team and correct) < jsonb_array_length(s.content->'questions') then raise exception 'Find the right answer to every question first.'; end if;
+      if k = 'task' and not exists (select 1 from tbl.votes where session_id = s.id and team = p.team and task = (s.steps->s.step->>'i')::int) then raise exception 'Choose one option first.'; end if;
+      t1 := 't' || p.team;
+    elsif k in ('match', 'peer', 'plan') then t1 := p.id::text;
+    else raise exception 'There is nothing to finish in this step.'; end if;
+    if (p_args->>'on')::boolean then insert into tbl.ready values (s.id, s.step, t1) on conflict do nothing;
+    else delete from tbl.ready where session_id = s.id and step = s.step and who = t1; end if;
 
   elsif p_action = 'table' then
     if s.tables = 0 then raise exception 'Teams are not being set by table.'; end if;
@@ -425,7 +456,7 @@ begin
 
   if p_action = 'list' then
     return jsonb_build_object(
-      'activities', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'title', a.title, 'questions', jsonb_array_length(a.content->'questions'), 'tasks', jsonb_array_length(a.content->'tasks'), 'updated', a.updated_at) order by a.updated_at desc), '[]') from tbl.activities a),
+      'activities', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'title', a.title, 'questions', jsonb_array_length(a.content->'questions'), 'tasks', jsonb_array_length(a.content->'tasks'), 'updated', a.updated_at, 'students', coalesce(a.content->'skip', '[]') ? 'cards') order by a.updated_at desc), '[]') from tbl.activities a),
       'sessions', (select coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'code', x.code, 'title', x.title, 'created', x.created_at, 'people', (select count(*) from tbl.participants p where p.session_id = x.id), 'ended', x.step = jsonb_array_length(x.steps) - 1) order by x.created_at desc), '[]') from tbl.sessions x));
 
   elsif p_action = 'load' then
@@ -447,6 +478,9 @@ begin
   elsif p_action = 'start' then
     select a.content into c from tbl.activities a where a.id = (p_args->>'id')::uuid;
     if c is null then raise exception 'That activity no longer exists.'; end if;
+    if p_args ? 'students' then   -- chosen when starting, whatever the activity usually does
+      c := jsonb_set(c, '{skip}', case when (p_args->>'students')::boolean then coalesce(c->'skip', '[]') || '["cards","match","plan"]' else coalesce(c->'skip', '[]') - 'cards' end);
+    end if;
     if jsonb_array_length(c->'questions') = 0 then raise exception 'Add at least one quiz question first.'; end if;
     if exists (select 1 from jsonb_array_elements(c->'questions') q
                where coalesce(trim(q->>'text'), '') = '' or jsonb_array_length(q->'options') < 2
@@ -478,7 +512,10 @@ begin
     k := s.steps->s.step->>'k';
     return tbl.room(s) || jsonb_build_object('now', clock_timestamp(), 'plan', s.steps, 'notes', s.content->'notes',
       'allQuestions', s.content->'questions', 'trouble', tbl.trouble(s),
+      'scratches', (select coalesce(jsonb_agg(jsonb_build_object('team', x.team, 'q', x.q, 'n', x.n, 'ok', x.ok) order by x.team, x.q), '[]')
+        from (select a.team, a.q, max(a.n) as n, bool_or(a.correct) as ok from tbl.attempts a where a.session_id = s.id group by a.team, a.q) x),
       'roster', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'team', p.team, 'quizDone', p.quiz_done,
+          'ready', exists (select 1 from tbl.ready y where y.session_id = s.id and y.step = s.step and y.who = p.id::text),
           'answered', (select count(*) from tbl.answers a where a.participant_id = p.id),
           'feedback', (select count(*) from tbl.peer f where f.from_id = p.id),
           'speaker', exists (select 1 from tbl.speakers v where v.participant_id = p.id)) order by p.team, p.joined_at), '[]') from tbl.participants p where p.session_id = s.id),
@@ -497,6 +534,7 @@ begin
       perform tbl.form_teams(s.id, greatest(case when n >= 4 then 2 else 1 end, round(n / 6.0)::int));
     end if;
     k := s.steps->i->>'k';
+    delete from tbl.ready where session_id = s.id and step = i;   -- coming back to a step opens it again
     mins := (s.content->'minutes'->>k)::numeric;
     update tbl.sessions set step = i, ends_at = case when mins > 0 then clock_timestamp() + mins * interval '1 minute' end where id = s.id;
 

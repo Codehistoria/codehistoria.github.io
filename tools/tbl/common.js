@@ -79,7 +79,7 @@ const TBL = (() => {
     async function run() {
       if (stop) return; if (busy) { again = true; return; }
       clearTimeout(timer); busy = true;
-      try { const s = await get(); if (stop) return; wait = 2000; offline(false); clock(s); use(s); }
+      try { const s = await get(); if (stop) return; wait = 2000; offline(false); clock(s); fresh(s.v); use(s); }
       catch (e) { if (stop) return; if (e.offline) { wait = Math.min(wait * 1.5, 10000); offline(true); } else if (fail) { fail(e); } }
       finally { busy = false; }
       if (again) { again = false; return run(); }
@@ -89,6 +89,13 @@ const TBL = (() => {
     const wake = () => { if (!document.hidden) run(); };
     document.addEventListener('visibilitychange', wake);
     return { now: run, stop() { stop = true; clearTimeout(timer); document.removeEventListener('visibilitychange', wake); } };
+  }
+  /* Tell an open page when the platform has been updated underneath it. */
+  const V = 4;
+  function fresh(v) {
+    if (demo || !(v > V) || $('#fresh')) return;
+    const b = document.createElement('div'); b.id = 'fresh'; b.className = 'fresh'; b.setAttribute('role', 'status');
+    b.innerHTML = 'A newer version of this page is ready. <button class="btn btn-sm">Refresh</button>'; b.querySelector('button').onclick = () => location.reload(); document.body.prepend(b);
   }
   function offline(on) {
     let b = $('#offline');
@@ -107,22 +114,34 @@ const TBL = (() => {
   /* Everyone's score as a dot, with the median, the range and the team's own score.
      First choices only, so a team and a person are measured the same way. */
   const median = a => { const n = a.length, h = n >> 1; return n ? (n % 2 ? a[h] : (a[h - 1] + a[h]) / 2) : null; };
-  const spread = a => a.length ? (a[0] === a[a.length - 1] ? `everyone got ${a[0]}` : `range ${a[0]} to ${a[a.length - 1]}`) : 'no individual scores';
+  const ICONS = { ok: '<path d="M4 13l5 5L20 6"/>', no: '<path d="M6 6l12 12M18 6L6 18"/>', wait: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', pen: '<path d="M4 20l4-1L19 8l-3-3L5 16z"/>' };
+  ICONS.ready = ICONS.ok;
+  const icon = k => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`;
+  const chip = (text, kind) => `<span class="chip${kind ? ' ' + kind : ''}">${ICONS[kind] ? icon(kind) : ''}${text}</span>`;
+  const APPEAL = { pending: ['Waiting for a decision', 'wait'], accepted: ['Accepted', 'ok'], declined: ['Not accepted', 'no'] };
+  const pips = (n, of) => `<div class="pips" role="img" aria-label="${n} of ${of}">${Array.from({ length: of }, (_, i) => `<i${i < n ? ' class="on"' : ''}></i>`).join('')}</div>`;
+
   function resultsHtml(rs, max, mine) {
     const x = v => 100 * v / max, all = rs.flatMap(r => r.scores).sort((p, q) => p - q), teams = rs.map(r => r.right).sort((p, q) => p - q);
+    const span = a => !a.length ? '–' : a[0] === a[a.length - 1] ? `${a[0]}` : `${a[0]} to ${a[a.length - 1]}`;
+    const H = rs.length < 2 ? 6.5 : rs.length < 3 ? 4.6 : rs.length < 5 ? 3.4 : 2.3;                 // fewer teams, taller rows
     function plot(scores, team, name) {
       const count = {}; scores.forEach(v => count[v] = (count[v] || 0) + 1);
-      const tall = Math.max(1, ...Object.values(count)), gap = Math.min(.8, 3.4 / tall), m = median(scores);
+      const tall = Math.max(1, ...Object.values(count)), h = Math.max(H, Math.min(6, 2.1 + (tall - 1) * .5)), gap = Math.min(.9, (h - 2.1) / Math.max(1, tall - 1)), m = median(scores);
       const dots = Object.entries(count).map(([v, n]) => Array.from({ length: n }, (_, i) => `<i class="dot" style="left:${x(v)}%;bottom:${(.35 + i * gap).toFixed(2)}em" title="${plural(n, 'person', 'people')} got ${v}"></i>`).join('')).join('');
-      return `<div class="plot" role="img" aria-label="${esc(`${name}: median ${m ?? 'none'}, ${spread(scores)}${team == null ? '' : `, team ${team}`}`)}" style="height:${(1.9 + (tall - 1) * gap).toFixed(2)}em">
-        ${scores.length ? `<i class="range" style="left:${x(scores[0])}%;width:${x(scores[scores.length - 1] - scores[0])}%"></i>` : ''}${dots}${m == null ? '' : `<i class="median" style="left:${x(m)}%" title="Median ${m}"></i>`}${team == null ? '' : `<i class="teammark" style="left:${x(team)}%" title="Team got ${team}"></i>`}</div>`;
+      return `<div class="plot" role="img" aria-label="${esc(`${name}: median ${m ?? 'none'}, range ${span(scores)}${team == null ? '' : `, team ${team}`}`)}" style="height:${h.toFixed(2)}em">
+        ${scores.length > 1 ? `<i class="range" style="left:${x(scores[0])}%;width:${x(scores[scores.length - 1] - scores[0])}%"></i>` : ''}${m == null ? '' : `<i class="median" style="left:${x(m)}%" title="Median ${m}"></i>`}${dots}${team == null ? '' : `<i class="teammark" style="left:${x(team)}%" title="Team got ${team}"></i>`}</div>`;
     }
-    const row = (name, scores, team, extra, cls) => `<div class="res-row ${cls || ''}"><div class="res-name"><strong>${name}</strong><span>Median ${median(scores) ?? '–'}, ${spread(scores)}${extra}</span></div>${plot(scores, team, name)}</div>`;
-    const beat = rs.filter(r => r.scores.length && r.right > r.scores[r.scores.length - 1]).length, rated = rs.filter(r => r.scores.length).length;
-    return `<div class="results"><p class="res-sum">${rated ? `${beat} of ${plural(rated, 'team')} beat ${rated === 1 ? 'its' : 'their'} best person. The median person got <strong>${median(all)}</strong> right and the median team got <strong>${median(teams)}</strong>.` : 'No individual scores yet.'}</p>
+    const row = (name, scores, team, points, cls) => `<div class="res-row ${cls || ''}"><strong>${name}</strong>${plot(scores, team, name)}<span class="val" data-l="Median">${median(scores) ?? '–'}</span><span class="val" data-l="Range">${span(scores)}</span><span class="val t" data-l="Team">${team ?? ''}</span><span class="val" data-l="Points">${points}</span></div>`;
+    const rated = rs.filter(r => r.scores.length), best = r => r.scores[r.scores.length - 1], beat = rated.filter(r => r.right > best(r)).length;
+    const sum = !rated.length ? 'No individual scores yet.' : rs.length === 1
+      ? `<strong>${beat ? 'Yes.' : rs[0].right === best(rs[0]) ? 'It matched them.' : 'Not this time.'}</strong> The team got ${rs[0].right} right first time. Its best person got ${best(rs[0])}.`
+      : `<strong>${beat} of ${rated.length} teams</strong> beat their best person. The median person got ${median(all)} right and the median team got ${median(teams)}.`;
+    return `<div class="results"><p class="res-sum">${sum}</p>
       <p class="key"><span><i class="dot"></i>One person</span><span><i class="median"></i>Median person</span><span><i class="teammark"></i>Team</span></p>
-      ${rs.length > 1 ? row('Everyone', all, null, '', 'whole') : ''}${rs.map(r => row(`Team ${r.team}${r.team === mine ? ' (yours)' : ''}`, r.scores, r.right, `. Team got <b>${r.right}</b>, with ${r.points} of ${max * 4} points`, r.team === mine ? 'mine' : '')).join('')}
-      <div class="res-row axis" aria-hidden="true"><span class="res-name">Right first time</span><div class="plot">${Array.from({ length: max + 1 }, (_, i) => `<span style="left:${x(i)}%">${i}</span>`).join('')}</div></div></div>`;
+      <div class="res-row head" aria-hidden="true"><span></span><span>Right first time, out of ${max}</span><span>Median</span><span>Range</span><span>Team</span><span>Points of ${max * 4}</span></div>
+      ${rs.length > 1 ? row('Everyone', all, null, '', 'whole') : ''}${rs.map(r => row(`Team ${r.team}${r.team === mine ? ' (yours)' : ''}`, r.scores, r.right, r.points, r.team === mine ? 'mine' : '')).join('')}
+      <div class="res-row axis" aria-hidden="true"><span></span><div class="plot">${Array.from({ length: max + 1 }, (_, i) => `<span style="left:${x(i)}%">${i}</span>`).join('')}</div></div></div>`;
   }
   const votesHtml = (task, votes) => `<div class="votes" style="--n:${task.options.length}">${task.options.map((o, i) => { const v = votes.filter(x => x.choice === i); return `<section class="vote-col${v.length ? '' : ' none'}"><h3><span class="let">${letter(i)}</span> ${esc(o)}</h3>${v.map(x => `<div class="vote"><strong>Team ${x.team}</strong>${x.reason ? `<p>${esc(x.reason)}</p>` : ''}</div>`).join('') || '<p class="muted">No team chose this</p>'}</section>`; }).join('')}</div>`;
 
@@ -135,5 +154,5 @@ const TBL = (() => {
   }
   const setupNote = '<div class="narrow"><h1>Not connected yet</h1><p>This page needs a database before it can run a session. The steps are in the “Team Based Learning sessions” part of the site’s README.</p></div>';
 
-  return { demo, ready, rpc, esc, letter, $, plural, store, draw, toast, clock, poll, stepName, cardHtml, resultsHtml, votesHtml, hardest, copy, setupNote };
+  return { icon, chip, pips, APPEAL, demo, ready, rpc, esc, letter, $, plural, store, draw, toast, clock, poll, stepName, cardHtml, resultsHtml, votesHtml, hardest, copy, setupNote };
 })();
